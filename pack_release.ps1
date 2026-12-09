@@ -1,94 +1,68 @@
-﻿param(
-
-    [string]$Version = "1.2"
-
+﻿[CmdletBinding()]
+param(
+    [ValidatePattern('\A[0-9]+\.[0-9]+(?:\.[0-9]+)?\z')]
+    [string]$Version,
+    [switch]$IncludeChecksums
 )
 
+$ErrorActionPreference = 'Stop'
+Push-Location $PSScriptRoot
+try {
+    if (-not $Version) {
+        $Version = & python -c 'from core.version import APP_VERSION; print(APP_VERSION)'
+        if ($LASTEXITCODE -ne 0 -or $Version -notmatch '\A[0-9]+\.[0-9]+(?:\.[0-9]+)?\z') {
+            throw 'Unable to read APP_VERSION from core/version.py.'
+        }
+    }
 
+    $appDir = 'dist\BambuSmartTuner'
+    if (-not (Test-Path -LiteralPath "$appDir\BambuSmartTuner.exe" -PathType Leaf)) {
+        throw 'Run .\build_exe.ps1 -SkipDeps before packaging.'
+    }
 
-$ErrorActionPreference = "Stop"
+    $name = "BambuSmartTuner-v$Version-win64"
+    $stage = Join-Path $PSScriptRoot "release\$name"
+    $zip = "$stage.zip"
 
-$root = $PSScriptRoot
+    if ((Test-Path -LiteralPath 'release') -and
+        (Get-Item -LiteralPath 'release').Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+        throw 'The release directory cannot be a junction or symbolic link.'
+    }
+    if (Test-Path -LiteralPath $stage) {
+        $resolved = (Resolve-Path -LiteralPath $stage).ProviderPath
+        if ($resolved -ne $stage -or
+            (Get-Item -LiteralPath $stage).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+            throw "Unexpected staging path: $resolved"
+        }
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+    New-Item -ItemType Directory -Path $stage -Force | Out-Null
+    Copy-Item "$appDir\*" $stage -Recurse -Force
 
-Set-Location $root
+    # Keep the release notes and recipient instructions with the portable package.
+    Copy-Item -LiteralPath 'README.md', 'docs\收件人须知.txt' -Destination $stage -Force
+    foreach ($doc in @("docs\发行说明-v$Version.md", 'CHANGELOG.md')) {
+        if (Test-Path -LiteralPath $doc -PathType Leaf) {
+            Copy-Item -LiteralPath $doc -Destination $stage -Force
+        }
+    }
 
+    Compress-Archive -Path "$stage\*" -DestinationPath $zip -CompressionLevel Optimal -Force
 
+    if ($IncludeChecksums) {
+        $entries = foreach ($asset in @("BambuSmartTuner-Setup-v$Version-win64.exe", "$name.zip")) {
+            $path = Join-Path 'release' $asset
+            if (Test-Path -LiteralPath $path -PathType Leaf) {
+                $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+                "$hash  $asset"
+            }
+        }
+        # GNU sha256sum format, with LF and UTF-8 without a BOM on Windows.
+        $manifest = Join-Path $PSScriptRoot 'release\SHA256SUMS.txt'
+        [IO.File]::WriteAllText($manifest, ($entries -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+    }
 
-if (-not (Test-Path "dist\BambuSmartTuner\BambuSmartTuner.exe")) {
-
-    throw "dist\BambuSmartTuner\BambuSmartTuner.exe 不存在，先跑 .\build_exe.ps1 -SkipDeps"
-
+    Write-Host "Portable package: $zip"
+} finally {
+    Pop-Location
 }
-
-
-
-$name = "BambuSmartTuner-v$Version-win64"
-
-$stage = Join-Path $root "release\$name"
-
-$zip = Join-Path $root "release\$name.zip"
-
-
-
-if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
-
-New-Item -ItemType Directory -Force -Path $stage | Out-Null
-
-New-Item -ItemType Directory -Force -Path (Join-Path $stage "rules") | Out-Null
-
-New-Item -ItemType Directory -Force -Path (Join-Path $stage "data") | Out-Null
-
-
-
-# 主程序目录（onedir）：exe + _internal\ + rules\ + data\ + assets\ 一起分发
-Copy-Item "dist\BambuSmartTuner\*" $stage -Recurse -Force
-
-Copy-Item "rules\BambuRules.json" (Join-Path $stage "rules")
-
-Copy-Item "data\studio_ui.json" (Join-Path $stage "data")
-
-Copy-Item "README.md" $stage
-
-Copy-Item "docs\收件人须知.txt" $stage
-# 本版发行说明（有就一起带上）
-$docName = "发行说明-v$Version.md"
-if (Test-Path (Join-Path "docs" $docName)) { Copy-Item (Join-Path "docs" $docName) $stage }
-# 更新说明（改了什么都写清楚的那份）
-if (Test-Path "CHANGELOG.md") { Copy-Item "CHANGELOG.md" $stage }
-
-# 收款码 + 窗口图标：放进去收件人也能换（不换就用 EXE 内置那张）
-
-if (Test-Path "assets\donate.png") {
-
-    New-Item -ItemType Directory -Force -Path (Join-Path $stage "assets") | Out-Null
-
-    Copy-Item "assets\donate.png" (Join-Path $stage "assets")
-
-}
-
-if (Test-Path "assets\app.png") { Copy-Item "assets\app.png" (Join-Path $stage "assets") }
-
-
-
-if (Test-Path $zip) { Remove-Item $zip -Force }
-
-Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
-
-
-
-$size = [math]::Round((Get-Item $zip).Length / 1MB, 1)
-
-Write-Host ""
-
-Write-Host "  发布包：$zip（$size MB）" -ForegroundColor Green
-
-Write-Host "  目录：  $stage" -ForegroundColor Green
-
-Write-Host ""
-
-Get-ChildItem $stage -Recurse -File | ForEach-Object {
-
-    Write-Host ("    {0,-30} {1,10:N0}" -f $_.Name, $_.Length)
-
-}
-

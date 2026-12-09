@@ -4,7 +4,7 @@
     python app.py
     python app.py path\\to\\工程.3mf      # 启动即加载
 
-打包后：双击 exe 即可。
+打包后：双击 exe 即可。--version 和 --check-imports 可用于无界面自检。
 """
 
 from __future__ import annotations
@@ -17,8 +17,36 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-APP_NAME = "Bambu Smart Tuner"
-APP_VERSION = "1.3.4"
+from core.version import APP_NAME, APP_VERSION
+
+
+def _write_check_result(message: str, *, error: bool = False) -> None:
+    stream = sys.stderr if error else sys.stdout
+    if stream is not None:
+        print(message, file=stream, flush=True)
+        return
+    if sys.platform != "win32":
+        return
+
+    # PyInstaller 的窗口版没有 Python 标准流，CI 重定向的 Win32 管道仍然可用。
+    import _winapi
+    import ctypes
+    import msvcrt
+    import os
+
+    channel = -12 if error else -11  # STD_ERROR_HANDLE / STD_OUTPUT_HANDLE
+    handle = _winapi.GetStdHandle(channel)
+    if not handle:
+        if not ctypes.windll.kernel32.AttachConsole(-1):  # ATTACH_PARENT_PROCESS
+            return
+        handle = _winapi.GetStdHandle(channel)
+    if handle:
+        process = _winapi.GetCurrentProcess()
+        copy = _winapi.DuplicateHandle(process, handle, process, 0, False,
+                                       _winapi.DUPLICATE_SAME_ACCESS)
+        fd = msvcrt.open_osfhandle(copy, os.O_WRONLY | os.O_BINARY)
+        with os.fdopen(fd, "wb") as output:
+            output.write((message + "\n").encode("utf-8"))
 
 
 def _fatal(title: str, detail: str) -> None:
@@ -32,6 +60,23 @@ def _fatal(title: str, detail: str) -> None:
 
 
 def main() -> int:
+    if sys.argv[1:] == ["--version"]:
+        _write_check_result(f"{APP_NAME} {APP_VERSION}")
+        return 0
+    if sys.argv[1:] == ["--check-imports"]:
+        try:
+            import email.parser
+            import http.client
+            import urllib.request
+            import core.updater
+            import ui.dialogs.update_dialog
+            import ui.main_window
+        except Exception:
+            _write_check_result(traceback.format_exc().rstrip(), error=True)
+            return 1
+        _write_check_result("OK")
+        return 0
+
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
 

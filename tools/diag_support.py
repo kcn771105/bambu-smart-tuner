@@ -50,8 +50,8 @@ def run(p: Path) -> None:
     print("  支撑结论：", getattr(res, "support_line", "") or "(空)")
     out = ROOT / "shots" / ("diag_" + p.stem + ".3mf")
     out.parent.mkdir(exist_ok=True)
-    wv = getattr(res, "write_values", None) or {k: str(v) for k, v in vals.items()}
-    written, skipped = proj.apply(wv, allow_missing=support_model.SUPPORT_KEYS)
+    wv = res.write_values
+    written, skipped = proj.apply(wv, allow_missing=res.allow_missing)
     print("  写入键数 =", len(written), " 跳过 =", len(skipped))
     sup_skipped = [k for k in skipped if support_model.is_support_key(k)]
     if sup_skipped:

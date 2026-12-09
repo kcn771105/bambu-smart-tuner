@@ -6,22 +6,24 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QGroupBox,
                                QLabel, QScrollArea, QVBoxLayout, QWidget)
+
+from ui.widgets.no_wheel_combo import NoWheelComboBox
 
 
 class SpecialDialog(QDialog):
     def __init__(self, options: list[dict], current: dict | None = None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("特殊模式（全部留空 = 一个都不改）")
+        self.setWindowTitle("特殊模式")
         self.resize(720, 520)
         self._boxes: dict[str, QComboBox] = {}
         cur = current or {}
 
         outer = QVBoxLayout(self)
         tip = QLabel(
-            "这些是 Bambu Studio「其他」页里的开关。**默认全部「跟随工程」**，"
-            "这里只写你亲手选的项；软件不会替你开任何一项。")
+            "这些选项位于 Bambu Studio 的「其他」页。"
+            "默认沿用工程设置，选择具体值后才会覆盖。")
         tip.setWordWrap(True)
         tip.setObjectName("muted")
         outer.addWidget(tip)
@@ -29,9 +31,14 @@ class SpecialDialog(QDialog):
         area = QScrollArea()
         area.setWidgetResizable(True)
         inner = QWidget()
-        form = QFormLayout(inner)
+        groups = QVBoxLayout(inner)
+        groups.setContentsMargins(0, 0, 0, 0)
+        groups.setSpacing(8)
         for item in options:
-            box = QComboBox()
+            group = QGroupBox(item["label"])
+            group_layout = QVBoxLayout(group)
+            box = NoWheelComboBox()
+            box.setAccessibleName(item["label"])
             box.addItem("跟随工程（不改）", "keep")
             for value, label in item["choices"]:
                 box.addItem(label, value)
@@ -40,14 +47,14 @@ class SpecialDialog(QDialog):
             if item.get("help"):
                 box.setToolTip(item["help"])
             self._boxes[item["key"]] = box
-            label = QLabel(item["label"])
-            label.setToolTip(item.get("help", ""))
-            form.addRow(label, box)
+            group_layout.addWidget(box)
             if item.get("help"):
                 hint = QLabel(item["help"])
                 hint.setObjectName("muted")
                 hint.setWordWrap(True)
-                form.addRow("", hint)
+                group_layout.addWidget(hint)
+            groups.addWidget(group)
+        groups.addStretch(1)
         area.setWidget(inner)
         outer.addWidget(area, 1)
 

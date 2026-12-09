@@ -7,8 +7,7 @@
   1) 参数表 7 列列宽合计恰好等于视口宽度（901 == 901），所以永远不出横向滚动条，
      长文本全被省略号吃掉 —— 现在末列吃剩余宽度、装不下就出滚动条。
   2) 一行的完整内容无处可看 —— 现在选中行 → 下方详情条，双击 → 可缩放的大窗。
-  3) 顶部配置区单列排 688px 高、窗口最小宽 1280，小屏放不下 —— 现在两列 +
-     最小宽 1040。
+  3) 配置区过高、窗口最小宽 1280，小屏放不下 —— 工作台左右分栏，配置独立滚动。
 
 全部 offscreen 跑，不弹窗、不落盘。
 """
@@ -33,6 +32,7 @@ class _UiBase(unittest.TestCase):
     def setUpClass(cls):
         from PySide6.QtWidgets import QApplication, QMessageBox
         from core import rules_engine
+        from tests._qt import dispose_window
         from ui.main_window import MainWindow
 
         cls.app = QApplication.instance() or QApplication([])
@@ -43,6 +43,7 @@ class _UiBase(unittest.TestCase):
 
         cls.engine = rules_engine.build_engine()
         cls.win = MainWindow(cls.engine, rules_path=str(ROOT / "rules" / "BambuRules.json"))
+        cls.addClassCleanup(dispose_window, cls.win)
         cls.win.resize(1440, 960)
         cls.win.show()
         cls.app.processEvents()
@@ -124,12 +125,28 @@ class TestRowDetail(_UiBase):
                 return g.child(0)
         self.skipTest("样例没有参数行")
 
-    def test_detail_pane_is_hidden_but_keeps_filling(self):
-        """v1.3.2 的界面回退到 1.3 样子：详情条不进布局（不占高度），
-        但选中行时内容照旧填进对象里，双击大窗仍可看全文。"""
-        self.assertTrue(self.win.lbl_row_detail.isReadOnly())
-        self.assertTrue(self.win.lbl_row_detail.isHidden())
-        self.assertGreaterEqual(self.win.table.height(), 200)
+    def test_row_detail_opens_on_selection_and_can_collapse(self):
+        table = self.win.table
+        detail = self.win.lbl_row_detail
+        button = self.win.btn_row_detail
+        table.setCurrentItem(None)
+        self.app.processEvents()
+        self.assertTrue(detail.isReadOnly())
+        self.assertTrue(detail.isHidden())
+        self.assertGreaterEqual(table.height(), 200)
+        table.setCurrentItem(self._first_param_item())
+        self.app.processEvents()
+        self.assertTrue(detail.isVisible())
+        self.assertIn("键名", detail.toPlainText())
+        open_height = table.height()
+        try:
+            button.click()
+            self.app.processEvents()
+            self.assertTrue(detail.isHidden())
+            self.assertGreater(table.height(), open_height)
+        finally:
+            if not button.isChecked():
+                button.click()
 
     def test_selecting_row_fills_detail_pane(self):
         item = self._first_param_item()
@@ -188,10 +205,15 @@ class TestBriefFold(_UiBase):
         self.win._set_brief_folded(False)
         self.app.processEvents()
 
-    def test_fold_button_removed_for_v13_look(self):
-        """界面回退到 1.3 样子：折叠按钮撤掉，但折叠能力（_set_brief_folded）仍保留。"""
-        self.assertIsNone(self.win.btn_brief_fold)
-        self.assertTrue(hasattr(self.win, "_set_brief_folded"))
+    def test_fold_button_toggles_conclusion(self):
+        self.assertTrue(self.win.btn_brief_fold.isVisible())
+        self.assertTrue(self.win.brief_scroll.isVisible())
+        self.win.btn_brief_fold.click()
+        self.app.processEvents()
+        self.assertFalse(self.win.brief_scroll.isVisible())
+        self.win.btn_brief_fold.click()
+        self.app.processEvents()
+        self.assertTrue(self.win.brief_scroll.isVisible())
 
     def test_fold_hides_card_and_frees_space(self):
         h_before = self.win.table.height()
@@ -200,9 +222,8 @@ class TestBriefFold(_UiBase):
         self.assertFalse(self.win.brief_scroll.isVisible())
         self.assertGreater(self.win.table.height(), h_before)
 
-    def test_fold_state_written_but_never_auto_restored(self):
-        """折叠状态照旧记下来，但界面回到 1.3 后重启不再自动折叠 ——
-        没有按钮可展开，自动折叠等于把结论卡藏死。"""
+    def test_fold_preference_tracks_the_last_choice(self):
+        """折叠状态会持久化，重新选择展开后按最后一次选择恢复。"""
         self.win._set_brief_folded(True)
         from ui.main_window import _settings
         self.assertTrue(_settings().value("ui/brief_folded", type=bool))
@@ -225,11 +246,15 @@ class TestSmallScreen(_UiBase):
         self.assertLessEqual(self.win.minimumWidth(), 1280)
         self.assertLessEqual(self.win.minimumHeight(), 800)
 
-    def test_top_area_is_single_column(self):
-        """界面按 v1.3 原样：顶部配置区单列自上而下堆叠（不再两列）。"""
-        top = self.win.top_scroll.widget()
-        # 单列 offscreen 下约 552（真实字体更高，约 690）；两列化时 350~420
-        self.assertGreater(top.sizeHint().height(), 480)
+    def test_configuration_is_left_of_results_with_fixed_actions(self):
+        from PySide6.QtCore import Qt
+        win = self.win
+        self.assertEqual(win.work_splitter.orientation(), Qt.Orientation.Horizontal)
+        self.assertIs(win.work_splitter.widget(0), win.config_panel)
+        self.assertIs(win.work_splitter.widget(1), win.result_panel)
+        self.assertTrue(win.config_panel.isAncestorOf(win.config_scroll))
+        self.assertTrue(win.config_panel.isAncestorOf(win.btn_save))
+        self.assertFalse(win.config_scroll.isAncestorOf(win.btn_save))
 
     def test_window_can_shrink_to_minimum(self):
         self.win.resize(self.win.minimumWidth(), self.win.minimumHeight())

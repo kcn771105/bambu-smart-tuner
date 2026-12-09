@@ -30,7 +30,7 @@ def one(mode: str) -> int:
                        mode_key=mode, hardware_info=hw)
 
     should = [r for r in res.rows if r.changed and r.will_write]
-    written, skipped = proj.apply(res.write_values)
+    written, skipped = proj.apply(res.write_values, allow_missing=res.allow_missing)
     out = proj.save_as(OUT_DIR / f"verify_{mode}.3mf")
 
     again = threemf.ThreeMfProject.load(out)

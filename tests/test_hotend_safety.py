@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from core import hotend, preset_diff, rules_engine, safety, threemf  # noqa: E402
 
-from tests._sample import PROJ as _SAMPLE  # noqa: E402
+from tests._sample import BUNDLED, PROJ as _SAMPLE  # noqa: E402
 PROJECT = str(_SAMPLE)
 
 PROJ = _SAMPLE
@@ -142,12 +142,13 @@ class TestWriter(unittest.TestCase):
         self.assertEqual(out["__list_probe__"], ["1", "2.5", "1"])
 
     def test_mark_custom_process_renames_and_is_idempotent(self):
-        if not PROJ.exists():
-            self.skipTest("真实工程不存在")
-        proj = threemf.ThreeMfProject.load(PROJ)
+        proj = threemf.ThreeMfProject.load(BUNDLED)
+        profile = "0.20mm Fixture"
+        proj.settings.update(print_settings_id=profile, default_print_profile=profile)
         before = str(proj.settings.get("print_settings_id") or "")
         first = proj.mark_custom_process()
         self.assertTrue(first.endswith(" - Smart Tuner"))
+        self.assertEqual(first, f"{before} - Smart Tuner")
         second = proj.mark_custom_process()
         self.assertEqual(first, second, "重复保存不能无限加后缀")
         self.assertEqual(proj.settings.get("default_print_profile"),
@@ -314,10 +315,16 @@ class TestVariantSlots(unittest.TestCase):
         self.assertEqual(schema.format_value(schema.PARAMS["layer_height"], 0.24, "0.2"), "0.24")
 
     def test_engine_writes_every_slot(self):
-        import io as _io
         from core import hardware
-        eng = rules_engine.RulesEngine(json.load(_io.open("rules/BambuRules.json", encoding="utf-8-sig")))
-        prj = threemf.ThreeMfProject.load(PROJECT)
+        eng = rules_engine.RulesEngine(rules_engine.load_rules())
+        prj = threemf.ThreeMfProject.load(BUNDLED)
+        prj.settings.update(
+            print_extruder_variant=json.dumps([
+                "Direct Drive Standard", "Direct Drive High Flow", "Direct Drive E3D High Flow",
+            ]),
+            outer_wall_speed=self.RAW,
+        )
+        self.assertEqual(hotend.slot_count(prj.settings), 3)
         hw = hardware.read(prj)
         res = eng.optimize(prj.settings, printer_key="P2S", filament_key="PETG", nozzle=0.4,
                            mode_key="balanced", hardware_info=hw, nozzle_explicit=True)
@@ -326,6 +333,8 @@ class TestVariantSlots(unittest.TestCase):
         arr = json.loads(raw)
         self.assertEqual(len(arr), 3, "3 个热端变体槽位都要写")
         self.assertEqual(len(set(arr)), 1, "每个槽位写同一个优化值")
+        expected = str(round(float(res.values["outer_wall_speed"])))
+        self.assertEqual(arr, [expected] * 3)
 
 
 if __name__ == "__main__":

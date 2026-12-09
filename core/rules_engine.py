@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (adhesion, estimator, filament_write, hardware, hotend, ironing, nozzle_flow,
-               seam_plan, special, thermal,
+               seam_plan, special, thermal, threemf,
                support_model, support_plan, wall_compat,
                modes as modes_registry, schema, scope)
 
@@ -113,6 +113,8 @@ class OptResult:
     #: 每个最终写入的键「最后是被哪一层改的」。用来回答
     #: 「这是按我的模型算的，还是套预设」——按层名分组即可给出比例。
     sources: dict[str, str] = field(default_factory=dict)
+    #: 本次写入计划中允许补到工程里的缺失键。
+    allow_missing: frozenset[str] = frozenset()
 
     @property
     def changed_count(self) -> int:
@@ -379,6 +381,7 @@ class RulesEngine:
             + (f"；{self._hotend_note}" if self._hotend_note else ""))
         values: dict[str, Any] = {}
         reasons: dict[str, list[str]] = defaultdict(list)
+        planned_missing: set[str] = set()
 
         write_soft = bool(self.options.get("write_soft_keys", False))
         policy = scope.ScopePolicy.from_rules(self.rules)
@@ -440,11 +443,13 @@ class RulesEngine:
 
         # ---- 4.5：Bambu Studio 用户自定义耗材覆盖层
         # 用户/厂商在自己预设里标定过的值最可信，放在内置基线之后、交叉规则之前覆盖。
+        accepted_overlay: set[str] = set()
         if filament_overlay:
             ov_label = filament_overlay.get("label") or "自定义耗材"
             if filament_overlay.get("baseline"):
-                self._apply_set(values, reasons, filament_overlay["baseline"],
-                                f"自定义耗材 {ov_label}", warnings)
+                accepted_overlay = self._apply_set(values, reasons, filament_overlay["baseline"],
+                                                   f"自定义耗材 {ov_label}", warnings)
+                planned_missing.update(accepted_overlay & thermal.STANDARD_KEYS)
             notes.append(
                 f"已套用自定义耗材「{ov_label}」的标定值（族 {filament_overlay.get('family', '?')}）；"
                 f"体积流量上限取 "
@@ -608,21 +613,28 @@ class RulesEngine:
         # 这三件事必须一起看：板子决定基线温度、耗材决定风扇档位、室温决定加温量。
         # 输出写的是**耗材页**的键（*_plate_temp / fan_*），所以必须走耗材槽声明，
         # 否则 Studio 会用耗材预设把它们覆盖回去（见 core/preset_diff.py）。
+        thermal_writes: set[str] = set()
         try:
-            from . import thermal as thermal_mod
-            th = thermal_mod.derive(
+            project_bed = thermal.bed_type_of(current)
+            selected_bed = thermal.normalize_plate(bed_type) or bed_type
+            adjust_bed = (mode_key != "speed" or room_temp_c is not None
+                          or bool(selected_bed and selected_bed != project_bed)
+                          or (bed_keep_temp is not None and bed_keep_temp > 0))
+            th = thermal.derive(
                 self.rules, current,
                 filament_key=filament_key,
-                bed_type=bed_type or "",
+                bed_type=selected_bed,
                 room_temp_c=room_temp_c,
                 printer_key=printer_key,
                 fan_trim=fan_trim,
-                bed_keep_temp=bed_keep_temp)
+                bed_keep_temp=bed_keep_temp,
+                adjust_bed=adjust_bed)
+            # 先记录本次命中哪些键，再让已认可的耗材标定替代对应推导值。
+            thermal_writes.update(th.ops)
             if th.ops:
                 # 用户在自己预设里标定过的键（覆盖层 baseline）优先，本层不翻它
-                ov_keys = set((filament_overlay or {}).get("baseline") or {})
-                if ov_keys:
-                    kept = {k: v for k, v in th.ops.items() if k not in ov_keys}
+                if accepted_overlay:
+                    kept = {k: v for k, v in th.ops.items() if k not in accepted_overlay}
                     dropped = sorted(set(th.ops) - set(kept))
                     if dropped:
                         notes.append("热床与风速：" + "、".join(dropped)
@@ -632,6 +644,7 @@ class RulesEngine:
                 # 单项 op 格式是 {"set": v}，转成 _apply_ops 认的 dict
                 self._apply_ops(values, reasons, th.ops, "热床与风速（耗材×板子×室温）",
                                 warnings, allow_preserve=True, respect_locked=False)
+                planned_missing.update(th.ops.keys() & thermal.STANDARD_KEYS)
             if th.rows:
                 self._thermal_rows = [r.as_dict() for r in th.rows]
                 self._room_note = getattr(th, "room_note", "") or ""
@@ -645,11 +658,13 @@ class RulesEngine:
                     "「打印板类型」里换一块这块料支持的板（或换料），否则首层会粘不住或撕板。")
                 self._thermal_text = f"官方不支持 {th.unsupported}：板温未改，只给警告。"
             if th.ops:
-                self._thermal_text = (
-                    f"热床与风速已按「{filament_key} × {thermal_mod.bed_type_of(current) if not bed_type else bed_type}"
-                    f" × 室温 {room_temp_c:g}°C」推导 {len(th.ops)} 项"
-                    if room_temp_c is not None else
-                    f"热床与风速已按「{filament_key} × {bed_type or thermal_mod.bed_type_of(current)}」推导 {len(th.ops)} 项")
+                if adjust_bed:
+                    context = f"{filament_key} × {selected_bed or project_bed}"
+                    if room_temp_c is not None:
+                        context += f" × 室温 {room_temp_c:g}°C"
+                    self._thermal_text = f"热床与风速已按「{context}」推导 {len(th.ops)} 项"
+                else:
+                    self._thermal_text = f"风速已按「{filament_key}」推导 {len(th.ops)} 项"
         except Exception as exc:            # 热床层出错不能影响主流程
             warnings.append(f"热床与风速计算失败（已跳过该项）：{exc}")
 
@@ -664,6 +679,7 @@ class RulesEngine:
                 se_ops = {k: {"set": v} for k, v in sp.ops.items()}
                 self._apply_ops(values, reasons, se_ops, "接缝与斜接缝",
                                 warnings, allow_preserve=True, respect_locked=False)
+                planned_missing.update(se_ops.keys() & seam_plan.STANDARD_KEYS)
             notes.extend(sp.notes)
             if sp.rows:
                 for r in sp.rows:
@@ -687,6 +703,7 @@ class RulesEngine:
                                 {k: {"set": v} for k, v in ip.ops.items()},
                                 "熨烫", warnings,
                                 allow_preserve=True, respect_locked=False)
+                planned_missing.update(ip.ops.keys() & ironing.STANDARD_KEYS)
             if ip.rows:
                 self._ironing_rows = [dict(r) for r in ip.rows]
                 for r in ip.rows:
@@ -705,6 +722,7 @@ class RulesEngine:
                                 {k: {"set": v} for k, v in sm.ops.items()},
                                 "你手动选的特殊模式", warnings,
                                 allow_preserve=False, respect_locked=False)
+                planned_missing.update(sm.ops)
             if sm.notes:
                 self._special_notes = list(sm.notes)
                 notes.extend(sm.notes)
@@ -741,8 +759,7 @@ class RulesEngine:
                 warnings.append(f"裙边定量计算失败（已跳过）：{exc}")
 
         # ---- 7.76：支撑按模型尺寸定量（密度/间隙/安全距/形态）
-        # 白名单先给两个决策键；support_model 算出什么就允许什么
-        self._support_allowed = {"enable_support", "support_threshold_angle"}
+        support_allowed = {"enable_support", "support_threshold_angle"}
         self._support_line = ""
         # 支撑开关：auto = 按模型判断（默认）；on = 强制开启；off = 强制关闭
         _support_mode = (support_mode or "auto").lower()
@@ -750,16 +767,20 @@ class RulesEngine:
         # 工程原始状态（判断「这次是不是我们给打开的」，去 Studio 里核对落点用）
         _support_in_project = support_model._truthy((current or {}).get("enable_support"))
         if _support_mode == "off":
-            if _support_before:
+            support_allowed.clear()
+            if _support_in_project:
+                support_allowed.add("enable_support")
                 self._apply_ops(values, reasons, {"enable_support": {"set": False}},
                                 "你选择强制关闭支撑", warnings, allow_preserve=True)
                 notes.append("支撑：按你的选择强制关闭（模型悬垂部分需要你自己处理）。")
                 self._support_line = "支撑：按你的选择强制关闭（悬垂部分需要你自己处理）。"
-        elif _support_mode == "on" and not _support_before:
-            self._apply_ops(values, reasons, {"enable_support": {"set": True}},
-                            "你选择强制开启支撑", warnings, allow_preserve=True)
-            notes.append("支撑：按你的选择强制开启。")
-            self._support_line = "支撑：按你的选择强制开启。"
+        elif _support_mode == "on":
+            planned_missing.add("enable_support")
+            if not _support_before or not _support_in_project:
+                self._apply_ops(values, reasons, {"enable_support": {"set": True}},
+                                "你选择强制开启支撑", warnings, allow_preserve=True)
+                notes.append("支撑：按你的选择强制开启。")
+                self._support_line = "支撑：按你的选择强制开启。"
         # 7.761：自动档先按几何决定「要不要开支撑、判定角多少」。
         # 不做这一步，「支撑根据模型调」只调了密度/形态，开关却一直不动 ——
         # 有悬垂的件照样一张支撑都不长，用户看到的就是「支撑还是不对」。
@@ -784,7 +805,9 @@ class RulesEngine:
                     has_model=True,
                     mode_angle=getattr(self, "_mode_support_angle", None))
                 if dec.ops:
-                    self._support_allowed |= set(dec.ops)
+                    support_allowed.update(dec.ops)
+                    if dec.enable:
+                        planned_missing.update(dec.ops)
                     self._apply_ops(values, reasons, dec.ops, "支撑按模型几何",
                                     warnings, allow_preserve=True, respect_locked=False)
                 notes.extend(dec.reasons[:3])
@@ -797,8 +820,9 @@ class RulesEngine:
                 # 只留第一句：后面的「判定角/底纹间距」属于调参细节，结论卡不摊开
                 _why = _why.split("。")[0]
                 _why = (_why[:70] + "…") if len(_why) > 70 else _why
+                if dec.enable:
+                    planned_missing.add("enable_support")
                 if dec.enable and not _support_before:
-                    self._support_allowed.add("enable_support")
                     self._apply_ops(values, reasons, {"enable_support": {"set": True}},
                                     "支撑按模型几何（有悬垂）", warnings,
                                     allow_preserve=True, respect_locked=False)
@@ -821,7 +845,8 @@ class RulesEngine:
 
         # 支撑关着的时候不再算密度/间隙/形态：这些键写进去也是死的，
         # 只会让「写入核对」里多出一堆用户看不懂的行。
-        if _sp_profile is not None and support_model._truthy(values.get("enable_support")):
+        if (_support_mode != "off" and _sp_profile is not None
+                and support_model._truthy(values.get("enable_support"))):
             try:
                 def _as_num(v, default=None):
                     try:
@@ -843,7 +868,8 @@ class RulesEngine:
                     ease=support_ease)
                 # 支撑参数的唯一决策者是 core/support_model.py：
                 # 这里只登记「本层允许写哪些键」，真正的清理在块外无条件执行
-                self._support_allowed |= set(su.ops)
+                support_allowed.update(su.ops)
+                planned_missing.update(su.ops)
                 if su.ops:
                     self._apply_ops(values, reasons, su.ops, "支撑按模型尺寸",
                                     warnings, allow_preserve=True, respect_locked=False)
@@ -892,7 +918,7 @@ class RulesEngine:
         # 支撑键的单一来源兜底：不论有没有模型几何、不管上游哪一层写过，
         # 白名单之外的 support_* 全部撤回（否则会出现「支撑没开却改了间隙」的噪音）
         for _k in [k for k in list(values) if support_model.is_support_key(k)]:
-            if _k not in getattr(self, "_support_allowed", set()):
+            if _k not in support_allowed:
                 values.pop(_k, None)
                 reasons.pop(_k, None)
 
@@ -976,7 +1002,12 @@ class RulesEngine:
         # 填充与顶面层由切片器自己按模式强制（schema 下限也不允许写 0），
         # 所以这里只配套两件必须由我们写的事：单壁墙 + 关支撑。
         if special.truthy(values.get("spiral_mode")):
-            sp_ops = {"wall_loops": {"set": 1}, "enable_support": {"set": 0}}
+            sp_ops = {"wall_loops": {"set": 1}}
+            if _support_mode != "off" and (_support_in_project or _support_before
+                                           or support_model._truthy(values.get("enable_support"))):
+                sp_ops["enable_support"] = {"set": 0}
+            if "spiral_mode" in planned_missing:
+                planned_missing.add("wall_loops")
             need = {k: v for k, v in sp_ops.items()
                     if str(values.get(k, "")).strip() not in (str(v["set"]).strip(),)}
             if need:
@@ -1000,6 +1031,10 @@ class RulesEngine:
             notes.append(self._filament_note)
 
         # ---- 组装
+        if mode_key == "speed":
+            # 速度档只采用本次热控推导。耗材基线、覆盖层和夹紧不能改动原有温度。
+            for key in (thermal.TEMPERATURE_KEYS | {"curr_bed_type"}) - thermal_writes:
+                values.pop(key, None)
         rows: list[ParamRow] = []
         write_values: dict[str, str] = {}
         skipped: list[ParamRow] = []
@@ -1015,16 +1050,13 @@ class RulesEngine:
 
             new_val = schema.clamp(s, values[key]) if s.kind not in KIND_STR + (schema.BOOL,) else values[key]
             new_raw = schema.format_value(s, new_val, old_raw)
+            if key not in current and key in thermal.TEMPERATURE_KEYS:
+                new_raw = threemf.format_new_temperature(new_raw, current)
             changed = not _same(s, old_val, new_val)
 
             exists = key in current
-            # 热床温度 / 风速 / 接缝是工程文件的标准键：老工程里可能没存这几行，
-            # 但补写进去 Studio 认，不补就等于「热床风扇接缝怎么设都不生效」。
-            will_write = (exists or write_soft
-                          or key in thermal.STANDARD_KEYS
-                          or key in seam_plan.STANDARD_KEYS
-                          or key in support_model.SUPPORT_KEYS
-                          or key in ironing.STANDARD_KEYS)
+            # 只补本次策略实际产出的标准键，通用基线仅用于计算。
+            will_write = exists or write_soft or key in planned_missing
             skip_reason = ""
             if not will_write:
                 skip_reason = "当前工程未存储该参数（机型/版本差异），已跳过写入"
@@ -1116,6 +1148,7 @@ class RulesEngine:
             support_line=getattr(self, "_support_line", ""),
             sources={k: self._sources.get(k, "保持工程原值（无需改动）")
                      for k in write_values},
+            allow_missing=frozenset(write_values.keys() - current.keys()),
         )
         # 复原分槽全局（只在本次 optimize 内生效）
         try:
@@ -1281,7 +1314,8 @@ class RulesEngine:
         return s
 
     def _apply_set(self, values, reasons, mapping: dict, why: str, warnings: list[str],
-                   respect_project: bool = False, lock: bool = False) -> None:
+                   respect_project: bool = False, lock: bool = False) -> set[str]:
+        applied: set[str] = set()
         for key, raw in mapping.items():
             s = self._lookup(key)
             if s is None:
@@ -1312,12 +1346,14 @@ class RulesEngine:
                 continue
             prev = values.get(key)
             values[key] = v
+            applied.add(key)
             if lock:
                 self._locked.add(key)
             if prev is None:
                 reasons[key].append(why)
             elif not _same(s, prev, v):
                 reasons[key].append(f"{why}：{schema.display(s, prev)} → {schema.display(s, v)}")
+        return applied
 
     def _apply_ops(self, values, reasons, ops: dict, why: str, warnings: list[str],
                    allow_preserve: bool = False,

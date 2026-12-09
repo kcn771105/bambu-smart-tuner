@@ -1,0 +1,106 @@
+name: Windows Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable tag to publish (vX.Y or vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONUTF8: '1'
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify stable tag, main ancestry and source versions
+        run: |
+          $tag = $env:RELEASE_TAG
+          if ($tag -cnotmatch '\Av[0-9]+\.[0-9]+(?:\.[0-9]+)?\z') {
+            throw "Invalid stable release tag: $tag"
+          }
+          $target = git rev-parse --verify "refs/tags/${tag}^{commit}"
+          if ($LASTEXITCODE -ne 0) { throw "Cannot resolve existing tag $tag." }
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            $eventTarget = git rev-parse --verify "$($env:GITHUB_SHA)^{commit}"
+            if ($LASTEXITCODE -ne 0 -or $eventTarget -ne $target) {
+              throw "Tag $tag does not point to the workflow's commit."
+            }
+          }
+          git merge-base --is-ancestor $target origin/main
+          if ($LASTEXITCODE -ne 0) { throw "Tag $tag must point to a commit in origin/main history." }
+          git checkout --detach $target
+          if ($LASTEXITCODE -ne 0) { throw "Cannot check out $target." }
+
+          $version = $tag.Substring(1)
+          $appVersion = python -c 'from core.version import APP_VERSION; print(APP_VERSION)'
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot load APP_VERSION from the tagged commit.' }
+          $rulesVersion = (Get-Content -LiteralPath rules/BambuRules.json -Raw | ConvertFrom-Json).meta.version
+          if ($version -cne $appVersion -or $version -cne $rulesVersion) {
+            throw "Version mismatch: tag=$version, APP_VERSION=$appVersion, rules meta.version=$rulesVersion"
+          }
+          "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pytest
+      - name: Test
+        run: python -m pytest
+      - name: Build, smoke-test and package Windows binaries
+        run: .\tools\build_windows_release.ps1
+      - name: Publish stable main release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $assets = @(
+            "release/BambuSmartTuner-Setup-v$($env:RELEASE_VERSION)-win64.exe"
+            "release/BambuSmartTuner-v$($env:RELEASE_VERSION)-win64.zip"
+            'release/SHA256SUMS.txt'
+          )
+          foreach ($asset in $assets) {
+            if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) { throw "Missing release asset: $asset" }
+          }
+
+          $existing = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" 2>&1
+          $lookupExit = $LASTEXITCODE
+          if ($lookupExit -eq 0) {
+            $release = $existing | ConvertFrom-Json
+            if ($release.draft -or $release.prerelease) {
+              throw "Existing release $tag must be stable and published."
+            }
+            gh release upload $tag @assets --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'Release asset upload failed.' }
+            gh release edit $tag --target main --latest
+            if ($LASTEXITCODE -ne 0) { throw 'Release metadata update failed.' }
+          } elseif (($existing -join "`n") -match '\(HTTP 404\)') {
+            $notes = "docs/发行说明-$tag.md"
+            $notesArgs = @('--generate-notes')
+            if (Test-Path -LiteralPath $notes -PathType Leaf) {
+              $notesArgs = @('--notes-file', $notes)
+            }
+            gh release create $tag @assets --verify-tag --target main --latest @notesArgs
+            if ($LASTEXITCODE -ne 0) { throw 'Release creation failed.' }
+          } else {
+            throw "Release lookup failed: $existing"
+          }

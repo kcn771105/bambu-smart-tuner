@@ -27,7 +27,7 @@ def main() -> int:
                        filament_key=det.filament_key, nozzle=0.4,
                        mode_key=MODE, hardware_info=hw)
 
-    written, skipped = proj.apply(res.write_values)
+    written, skipped = proj.apply(res.write_values, allow_missing=res.allow_missing)
     info = preset_diff.apply_to_project(proj, also=list(res.write_values.keys()))
     renamed = proj.mark_custom_process()
     out = proj.save_as(OUT)
