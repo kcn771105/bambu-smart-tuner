@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from . import schema
+
 PROJECT_SETTINGS = "Metadata/project_settings.config"
 MODEL_SETTINGS = "Metadata/model_settings.config"
 SLICE_INFO = "Metadata/slice_info.config"
@@ -44,6 +46,24 @@ _ARRAY_KEYS = frozenset({
     "nozzle_diameter", "extruder_type", "extruder_variant",
     "filament_settings_id", "default_filament_profile",
 })
+_TEMPERATURE_ARRAY_KEYS = frozenset(
+    key for key, spec in schema.PARAMS.items()
+    if spec.group == "thermal" and spec.kind == schema.ARRAY_FLOAT
+)
+
+
+def format_new_temperature(raw: str, settings: dict[str, str]) -> str:
+    """按工程耗材槽数格式化缺失的温度键，和工程回读采用同一种字符串表示。"""
+    if raw.lstrip().startswith("["):
+        return raw
+    for key in ("filament_settings_id", "filament_type"):
+        try:
+            slots = json.loads(settings.get(key, "null"))
+        except (ValueError, TypeError):
+            continue
+        if isinstance(slots, list) and slots:
+            return _stringify([raw] * len(slots))
+    return _stringify([raw])
 
 
 def _norm(name: str) -> str:
@@ -182,13 +202,15 @@ class ThreeMfProject:
             if k not in self.settings and skip_missing and k not in exempt:
                 skipped.append(k)
                 continue
-            if k not in self.settings and k in _ARRAY_KEYS:
-                # 补写数组型键（printable_area 等）前先登记类型，否则会写成纯文本
+            if k in _TEMPERATURE_ARRAY_KEYS and (k not in self.settings or k not in self.originals):
+                v = format_new_temperature(v, self.settings)
+            if k not in self.settings and (k in _ARRAY_KEYS or k in _TEMPERATURE_ARRAY_KEYS):
+                # 补写数组型键前先登记类型。缺失的温度按工程已有耗材槽位写入。
                 try:
-                    n = len(json.loads(v)) if str(v).strip().startswith("[") else 1
+                    items = json.loads(v) if str(v).lstrip().startswith("[") else None
                 except (ValueError, TypeError):
-                    n = 1
-                self.ensure_array_key(k, n)
+                    items = None
+                self.ensure_array_key(k, len(items) if items is not None else 1)
             if self.settings.get(k) == v:
                 continue
             self.settings[k] = v

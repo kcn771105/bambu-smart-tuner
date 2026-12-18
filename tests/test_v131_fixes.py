@@ -151,11 +151,12 @@ class TestSupportRulesJson(unittest.TestCase):
 
 # --------------------------------------------------- ② 结论卡能滚动 + 放大
 
-class TestBriefCardScrollable(unittest.TestCase):
+class _WindowCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from PySide6.QtWidgets import QApplication, QMessageBox
         from core import rules_engine
+        from tests._qt import dispose_window
         from ui.main_window import MainWindow
 
         cls.app = QApplication.instance() or QApplication([])
@@ -166,6 +167,7 @@ class TestBriefCardScrollable(unittest.TestCase):
 
         cls.engine = rules_engine.build_engine()
         cls.win = MainWindow(cls.engine, rules_path=str(ROOT / "rules" / "BambuRules.json"))
+        cls.addClassCleanup(dispose_window, cls.win)
         cls.win.resize(1280, 900)
         cls.win.show()
         cls.app.processEvents()
@@ -175,6 +177,8 @@ class TestBriefCardScrollable(unittest.TestCase):
         cls.app.processEvents()
         cls.app.processEvents()
 
+
+class TestBriefCardScrollable(_WindowCase):
     def test_brief_sits_in_scroll_area(self):
         from PySide6.QtWidgets import QScrollArea
         self.assertIsInstance(self.win.brief_scroll, QScrollArea)
@@ -238,13 +242,7 @@ class TestBriefCardScrollable(unittest.TestCase):
 
 # --------------------------------------------------- ③ 整窗缩放
 
-class TestUiZoom(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        TestBriefCardScrollable.setUpClass()
-        cls.win = TestBriefCardScrollable.win
-        cls.app = TestBriefCardScrollable.app
-
+class TestUiZoom(_WindowCase):
     def test_scaled_qss_scales_every_px(self):
         from ui import style
         src = "QLabel { font-size: 13px; padding: 6px 8px; border-radius: 8px; }"

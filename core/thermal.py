@@ -40,7 +40,7 @@ from typing import Any
 from . import schema
 
 __all__ = ["ThermalOps", "ThermalRow", "bed_type_of", "derive", "plate_types",
-           "fan_table", "STANDARD_KEYS"]
+           "fan_table", "STANDARD_KEYS", "TEMPERATURE_KEYS"]
 
 #: 只列 **Bambu Studio 切片器里真实有、且工程文件里有独立温度键** 的板型。
 #: Studio 的工程里就这五个键：cool / eng / hot / textured / supertack。
@@ -89,18 +89,20 @@ PLATE_LABELS = {
 #: 这些键是 Bambu Studio 工程文件里的**标准键**：任何一台机器的工程都认。
 #: 老工程/被裁过的工程里可能没存这几行，但补进去不会被 Studio 当成脏键，
 #: 反而是「热床温度和风速没改成功」的根因之一 —— 所以缺失时也允许写入。
-STANDARD_KEYS = frozenset({
-    "curr_bed_type",
+TEMPERATURE_KEYS = frozenset({
     "supertack_plate_temp", "supertack_plate_temp_initial_layer",
     "textured_plate_temp", "textured_plate_temp_initial_layer",
     "hot_plate_temp", "hot_plate_temp_initial_layer",
     "cool_plate_temp", "cool_plate_temp_initial_layer",
     "eng_plate_temp", "eng_plate_temp_initial_layer",
     "nozzle_temperature", "nozzle_temperature_initial_layer",
+})
+STANDARD_KEYS = TEMPERATURE_KEYS | {
+    "curr_bed_type",
     "fan_min_speed", "fan_max_speed",
     "first_x_layer_fan_speed", "close_fan_the_first_x_layers",
     "overhang_fan_speed", "fan_cooling_layer_time",
-})
+}
 
 
 @dataclass
@@ -295,9 +297,71 @@ def _room_delta(rules: dict, room_c: float | None) -> tuple[float, str]:
     return 0.0, ""
 
 
+def _derive_fan(out: ThermalOps, rules: dict, current: dict, filament_key: str,
+                room_temp_c: float | None, fan_trim: int | None) -> int:
+    # ---------------- 风扇
+    fan = fan_table(rules, filament_key)
+    # 风扇强弱：None=自动，数字=手动。这里先给默认，风扇表缺失时也不至 NameError。
+    auto_fan = fan_trim is None
+    trim = 0
+
+    if fan:
+        fan_min = _num(fan.get("min"), 0.0)
+        fan_max = _num(fan.get("max"), 0.0)
+        first_x = _num(fan.get("first_x_layer_fan_speed"), -1.0)
+        close_layers = _num(fan.get("close_the_first_x_layers"), 0.0)
+        overhang = fan.get("overhang_fan_speed")
+
+        # 风扇强弱：None = 自动（按耗材基线，冷天再自动降一档）；
+        # 给了数字 = 用户手动指定，照他说的来，不再叠加自动修正。
+        trim_txt = ""
+        if auto_fan:
+            if room_temp_c is not None and room_temp_c < 18.0:
+                trim = -10
+                trim_txt = f"，室温 {room_temp_c:.0f}°C 偏冷，自动降 10 个百分点防翘边"
+            else:
+                trim_txt = "，自动（按耗材基线）" if room_temp_c is None else ""
+        else:
+            trim = int(fan_trim)
+            trim_txt = f"，手动 {trim:+d}" if trim else "，手动不动"
+        if trim:
+            fan_min = min(100.0, max(0.0, fan_min + trim))
+            fan_max = min(100.0, max(0.0, fan_max + trim))
+            if overhang is not None:
+                overhang = min(100.0, max(0.0, _num(overhang, 0.0) + trim))
+            if fan_max and fan_min > fan_max:
+                fan_min = fan_max
+
+        if fan_min > 0:
+            out.ops["fan_min_speed"] = {"set": fan_min}
+        if fan_max > 0:
+            out.ops["fan_max_speed"] = {"set": fan_max}
+        if first_x is not None and first_x >= 0:
+            out.ops["first_x_layer_fan_speed"] = {"set": first_x}
+        if close_layers > 0:
+            out.ops["close_fan_the_first_x_layers"] = {"set": close_layers}
+        if overhang is not None:
+            out.ops["overhang_fan_speed"] = {"set": _num(overhang, 0.0)}
+
+        ftxt = (f"风扇 min {fan_min:.0f}% / max {fan_max:.0f}%"
+                + (f"、首层 {first_x:.0f}%" if first_x >= 0 else "")
+                + (f"、前 {close_layers:.0f} 层关闭" if close_layers > 0 else "")
+                + (f"、悬垂 {overhang:.0f}%" if overhang is not None else "")
+                + trim_txt)
+        out.rows.append(ThermalRow(
+            metric=f"{filament_key} 风扇策略",
+            measured=f"工程原值 {_num(current.get('fan_min_speed')):.0f}%/"
+                     f"{_num(current.get('fan_max_speed')):.0f}%",
+            formula="按耗材冷却需求分档（规则库 thermal.fan）" + trim_txt,
+            conclusion=ftxt))
+        out.notes.append(f"风速：{filament_key} → {ftxt}。")
+    return trim
+
+
 def derive(rules: dict, current: dict, *, filament_key: str = "", bed_type: str = "",
            room_temp_c: float | None = None, printer_key: str = "",
-           fan_trim: int | None = None, bed_keep_temp: float | None = None) -> ThermalOps:
+           fan_trim: int | None = None, bed_keep_temp: float | None = None,
+           adjust_bed: bool = True) -> ThermalOps:
     """按耗材 × 板子 × 室温推导热床温度与风速。
 
     参数
@@ -313,9 +377,13 @@ def derive(rules: dict, current: dict, *, filament_key: str = "", bed_type: str 
     bed_keep_temp: 指定板温（°C）。用在「换板子」的场合：工程原本用的是本机 Studio
                   不认识的板（比如 Supertack），只能换成它认识的板，这时板温要沿用
                   用户原来的温度，而不是套用新板的基线，否则等于偷偷改了温度。
+    adjust_bed  : 是否推导板温。仅调风扇时不生成板温操作或说明。
     """
     out = ThermalOps()
     filament_key = filament_key or "PLA"
+    if not adjust_bed:
+        _derive_fan(out, rules, current, filament_key, room_temp_c, fan_trim)
+        return out
     bed = bed_type or bed_type_of(current)
 
     node = rules.get("thermal") or {}
@@ -376,7 +444,7 @@ def derive(rules: dict, current: dict, *, filament_key: str = "", bed_type: str 
     if isinstance(current.get("curr_bed_type"), list):
         items = current.get("curr_bed_type") or []
         curr_bed = str(items[0]).strip() if items else ""
-    if bed and curr_bed and curr_bed != bed:
+    if (curr_bed and curr_bed != bed) or (bed_type and bed != bed_type_of(current)):
         out.ops["curr_bed_type"] = {"set": bed}
         out.notes.append(f"打印板已从「{plate_label(curr_bed)}」改成「{plate_label(bed)}」"
                          "（Studio 按板名决定读哪块板的温度，板名不改温度就等于白改）。")
@@ -410,62 +478,7 @@ def derive(rules: dict, current: dict, *, filament_key: str = "", bed_type: str 
             formula=f"基线 + 首层修正 {delta_init:+.0f}°C",
             conclusion=f"设为 {temp_init:.0f}°C"))
 
-    # ---------------- 风扇
-    fan = fan_table(rules, filament_key)
-    # 风扇强弱：None=自动，数字=手动。这里先给默认，风扇表缺失时也不至 NameError。
-    auto_fan = fan_trim is None
-    trim = 0
-
-    if fan:
-        fan_min = _num(fan.get("min"), 0.0)
-        fan_max = _num(fan.get("max"), 0.0)
-        first_x = _num(fan.get("first_x_layer_fan_speed"), -1.0)
-        close_layers = _num(fan.get("close_the_first_x_layers"), 0.0)
-        overhang = fan.get("overhang_fan_speed")
-
-        # 风扇强弱：None = 自动（按耗材基线，冷天再自动降一档）；
-        # 给了数字 = 用户手动指定，照他说的来，不再叠加自动修正。
-        trim_txt = ""
-        if auto_fan:
-            if room_temp_c is not None and room_temp_c < 18.0:
-                trim = -10
-                trim_txt = f"，室温 {room_temp_c:.0f}°C 偏冷，自动降 10 个百分点防翘边"
-            else:
-                trim_txt = "，自动（按耗材基线）" if room_temp_c is None else ""
-        else:
-            trim = int(fan_trim)
-            trim_txt = f"，手动 {trim:+d}" if trim else "，手动不动"
-        if trim:
-            fan_min = min(100.0, max(0.0, fan_min + trim))
-            fan_max = min(100.0, max(0.0, fan_max + trim))
-            if overhang is not None:
-                overhang = min(100.0, max(0.0, _num(overhang, 0.0) + trim))
-            if fan_max and fan_min > fan_max:
-                fan_min = fan_max
-
-        if fan_min > 0:
-            out.ops["fan_min_speed"] = {"set": fan_min}
-        if fan_max > 0:
-            out.ops["fan_max_speed"] = {"set": fan_max}
-        if first_x is not None and first_x >= 0:
-            out.ops["first_x_layer_fan_speed"] = {"set": first_x}
-        if close_layers > 0:
-            out.ops["close_fan_the_first_x_layers"] = {"set": close_layers}
-        if overhang is not None:
-            out.ops["overhang_fan_speed"] = {"set": _num(overhang, 0.0)}
-
-        ftxt = (f"风扇 min {fan_min:.0f}% / max {fan_max:.0f}%"
-                + (f"、首层 {first_x:.0f}%" if first_x >= 0 else "")
-                + (f"、前 {close_layers:.0f} 层关闭" if close_layers > 0 else "")
-                + (f"、悬垂 {overhang:.0f}%" if overhang is not None else "")
-                + trim_txt)
-        out.rows.append(ThermalRow(
-            metric=f"{filament_key} 风扇策略",
-            measured=f"工程原值 {_num(current.get('fan_min_speed')):.0f}%/"
-                     f"{_num(current.get('fan_max_speed')):.0f}%",
-            formula="按耗材冷却需求分档（规则库 thermal.fan）" + trim_txt,
-            conclusion=ftxt))
-        out.notes.append(f"风速：{filament_key} → {ftxt}。")
+    trim = _derive_fan(out, rules, current, filament_key, room_temp_c, fan_trim)
 
     if room_txt:
         out.notes.append(room_txt)
@@ -477,7 +490,7 @@ def derive(rules: dict, current: dict, *, filament_key: str = "", bed_type: str 
         delta_bed = temp_target - target
         if abs(delta_bed) >= 0.5:
             moved.append(f"热床 {target:.0f} → {temp_target:.0f}°C")
-        if auto_fan and trim:
+        if fan_trim is None and trim:
             moved.append(f"风扇再降 {abs(trim)} 个百分点")
         if moved:
             why = "天冷防翘边" if delta_bed > 0 else "天热防粘死、好取件"

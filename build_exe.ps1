@@ -18,32 +18,35 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $env:PYTHONIOENCODING = 'utf-8'
+$env:PYTHONUTF8 = '1'
 Set-Location $PSScriptRoot
 
 function Step($n, $text) { Write-Host "[$n/5] $text" -ForegroundColor Cyan }
 
-# 原生命令的 stderr 在 PowerShell 里会被当成错误记录（配合 $ErrorActionPreference='Stop'
-# 会直接抛 NativeCommandError）。这里统一用 cmd 重定向到日志文件，既不误判也能留完整日志。
+# 分开重定向原生进程的输出，避免 cmd 再解析路径与 PowerShell 将 stderr 视为错误。
 function Invoke-Native($file, [string[]]$cmdArgs, [string]$logName) {
     $log = Join-Path $PSScriptRoot $logName
-    $quoted = @('"' + $file + '"') + @($cmdArgs | ForEach-Object {
+    $stderrLog = "$log.stderr"
+    $quoted = @($cmdArgs | ForEach-Object {
         if ($_ -match '\s') { '"' + $_ + '"' } else { $_ }
     })
-    $cmdline = ($quoted -join ' ') + ' > "' + $log + '" 2>&1'
-    cmd /c $cmdline
-    $code = $LASTEXITCODE
-    if ($code -ne 0) {
+    $process = Start-Process -FilePath $file -ArgumentList $quoted -WorkingDirectory $PSScriptRoot `
+        -NoNewWindow -Wait -PassThru -RedirectStandardOutput $log -RedirectStandardError $stderrLog
+    Get-Content -LiteralPath $stderrLog -Encoding UTF8 | Add-Content -LiteralPath $log -Encoding UTF8
+    Remove-Item -LiteralPath $stderrLog
+    if ($process.ExitCode -ne 0) {
         Write-Host "---- $logName 末尾 ----" -ForegroundColor Red
         Get-Content $log -Tail 30 | ForEach-Object { Write-Host $_ -ForegroundColor Red }
-        throw "命令失败：$file $($cmdArgs -join ' ')（退出码 $code）"
+        throw "命令失败：$file $($cmdArgs -join ' ')（退出码 $($process.ExitCode)）"
     }
     return $log
 }
 
 Step 1 '检查 Python'
-$py = Get-Command python -ErrorAction SilentlyContinue
-if (-not $py) { throw '没有找到 python，请安装 Python 3.9+ 并加入 PATH。' }
-$pyver = & python -c "import sys;print(sys.version.split()[0])"
+$py = Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $py) { throw '没有找到 python，请安装 Python 并加入 PATH。' }
+$pyver = & $py.Path -c "import sys;print(sys.version.split()[0])"
+if ($LASTEXITCODE -ne 0) { throw '无法启动 Python。' }
 Write-Host "    Python $pyver"
 
 Step 2 '检查/安装依赖'
@@ -51,24 +54,35 @@ if (-not $SkipDeps) {
     $mirrorArg = @()
     if ($Mirror -eq 'tuna') { $mirrorArg = @('-i', 'https://pypi.tuna.tsinghua.edu.cn/simple') }
     if ($Mirror -eq 'aliyun') { $mirrorArg = @('-i', 'https://mirrors.aliyun.com/pypi/simple') }
-    Invoke-Native 'python' (@('-m', 'pip', 'install', '-r', 'requirements.txt') + $mirrorArg) 'build_pip.log' | Out-Null
+    Invoke-Native $py.Path (@('-m', 'pip', 'install', '-r', 'requirements.txt') + $mirrorArg) 'build_pip.log' | Out-Null
     Write-Host '    依赖已就绪'
 } else {
     Write-Host '    已跳过'
 }
-& python -c "import PySide6, PyInstaller; print('    PySide6', PySide6.__version__); print('    PyInstaller', PyInstaller.__version__)"
+& $py.Path -c "import PySide6, PyInstaller; print('    PySide6', PySide6.__version__); print('    PyInstaller', PyInstaller.__version__)"
+if ($LASTEXITCODE -ne 0) { throw '无法导入 PySide6 或 PyInstaller。' }
 
-Step 3 '生成图标'
-Invoke-Native 'python' @('tools\make_icon.py') 'build_icon.log' | Out-Null
+Step 3 '检查图标'
+if (-not (Test-Path -LiteralPath 'assets\app.ico' -PathType Leaf) -or
+    -not (Test-Path -LiteralPath 'assets\app.png' -PathType Leaf)) {
+    Invoke-Native $py.Path @('tools\make_icon.py') 'build_icon.log' | Out-Null
+}
 
 Step 4 '清理旧构建'
 foreach ($d in @('build', 'dist')) {
-    if (Test-Path $d) { Remove-Item $d -Recurse -Force }
+    if (Test-Path -LiteralPath $d) {
+        $resolved = (Resolve-Path -LiteralPath $d).ProviderPath
+        if ($resolved -ne (Join-Path $PSScriptRoot $d) -or
+            (Get-Item -LiteralPath $resolved).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+            throw "构建目录路径异常：$resolved"
+        }
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
 }
 Write-Host '    已清理'
 
 Step 5 '打包'
-$log = Invoke-Native 'python' @('-m', 'PyInstaller', 'BambuSmartTuner.spec', '--noconfirm') 'build_pyinstaller.log'
+$log = Invoke-Native $py.Path @('-m', 'PyInstaller', 'BambuSmartTuner.spec', '--noconfirm') 'build_pyinstaller.log'
 Write-Host ("    日志：{0}" -f $log)
 
 # 目录版（onedir）：产物在 dist\BambuSmartTuner\，依赖在同级 _internal\

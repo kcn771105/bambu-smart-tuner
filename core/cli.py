@@ -21,8 +21,7 @@ if __package__ in (None, ""):                       # 允许 python cli.py 直�
 
 from core import (bambu_profiles, detector, hardware, machine_sync,  # noqa: E402
                   model_analysis, preset_diff, report, rules_engine, schema,
-                  seam_plan, slice_check, studio_env, support_model, thermal,
-                  threemf)
+                  slice_check, studio_env, thermal, threemf)
 
 
 def _fmt(v) -> str:
@@ -157,11 +156,7 @@ def cmd_optimize(a) -> int:
         overlay = bambu_profiles.to_overlay(match)
 
     proj, det, res, profile = _do_optimize(Path(a.file), a, engine, overlay, rules)
-    written, skipped = proj.apply(
-        res.write_values,
-        allow_missing=(thermal.STANDARD_KEYS | machine_sync.SYNC_KEYS
-                       | seam_plan.STANDARD_KEYS
-                       | support_model.SUPPORT_KEYS))
+    written, skipped = proj.apply(res.write_values, allow_missing=res.allow_missing)
     # v1.2：机型和界面不一致时同步机器页，否则 Studio 打开会按旧机型覆盖回来
     mp = machine_sync.plan(rules, printer_key=det.printer_key if a.printer is None else a.printer,
                            nozzle=res.nozzle, detected_key=det.printer_key,
@@ -228,10 +223,7 @@ def cmd_batch(a) -> int:
                 md_name = outdir / f"{f.stem}_optimized.md"
                 md_name.write_text(md, encoding="utf-8")
                 report.rows_to_csv(res.rows, md_name.with_suffix(".csv"))
-            proj.apply(res.write_values,
-                       allow_missing=(thermal.STANDARD_KEYS | machine_sync.SYNC_KEYS
-                                      | seam_plan.STANDARD_KEYS
-                                      | support_model.SUPPORT_KEYS))
+            proj.apply(res.write_values, allow_missing=res.allow_missing)
             preset_diff.apply_to_project(proj, also=list(res.write_values.keys()))
             proj.save_as(target)
             print(f"  ✓ {f.name:40s} {res.changed_count:3d} 项改动  {res.time.delta_pct:+6.1f}%")

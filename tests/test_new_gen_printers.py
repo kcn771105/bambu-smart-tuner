@@ -108,7 +108,7 @@ class TestNewPrinterOptimize(unittest.TestCase):
     def test_optimize_each_new_printer(self):
         import sys
         sys.path.insert(0, str(ROOT))
-        from core import rules_engine, schema
+        from core import rules_engine, schema, thermal
 
         engine = rules_engine.RulesEngine(RULES)
         current = {"layer_height": "0.2", "wall_loops": "2", "sparse_infill_density": "15%",
@@ -125,8 +125,16 @@ class TestNewPrinterOptimize(unittest.TestCase):
                             continue
                         if spec.kind in (schema.ENUM, schema.BOOL, schema.ENUM_ARRAY):
                             continue      # 枚举/布尔不按数值比上下限
-                        self.assertTrue(spec.vmin <= float(str(v).rstrip('%')) <= spec.vmax,
-                                        f"{key}/{mode}: {k}={v} 越界")
+                        if k in thermal.TEMPERATURE_KEYS:
+                            self.assertEqual(spec.kind, schema.ARRAY_FLOAT)
+                            values = json.loads(v)
+                            self.assertIsInstance(values, list)
+                            self.assertEqual(len(values), 1, f"{key}/{mode}: {k} 应有一个耗材槽")
+                        else:
+                            values = [v]
+                        for value in values:
+                            self.assertTrue(spec.vmin <= float(str(value).rstrip('%')) <= spec.vmax,
+                                            f"{key}/{mode}: {k}={value} 越界")
 
 
 if __name__ == "__main__":

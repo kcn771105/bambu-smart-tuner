@@ -23,7 +23,7 @@ def main() -> int:
     res = rules_engine.RulesEngine(rules).optimize(
         proj.settings, printer_key=det.printer_key, filament_key=det.filament_key,
         nozzle=0.4, mode_key=MODE, hardware_info=hw, model_profile=prof)
-    written, _ = proj.apply(res.write_values)
+    written, _ = proj.apply(res.write_values, allow_missing=res.allow_missing)
     info = preset_diff.apply_to_project(proj, also=list(res.write_values.keys()))
     out = proj.save_as(OUT)
     print(f"写入 {len(written)} 项｜工艺差异声明 {info}")

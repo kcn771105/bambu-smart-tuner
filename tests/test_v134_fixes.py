@@ -129,12 +129,14 @@ class _UiCase(unittest.TestCase):
     def setUpClass(cls):
         from PySide6.QtWidgets import QApplication, QMessageBox
         from core import rules_engine
+        from tests._qt import dispose_window
         from ui.main_window import MainWindow
         cls.app = QApplication.instance() or QApplication([])
         QMessageBox.information = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok)
         QMessageBox.warning = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok)
         cls.win = MainWindow(rules_engine.build_engine(),
                              rules_path=str(RULES))
+        cls.addClassCleanup(dispose_window, cls.win)
         cls.win.resize(1440, 960)
         cls.win.show()
         cls.app.processEvents()
