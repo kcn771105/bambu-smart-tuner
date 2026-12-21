@@ -2,18 +2,20 @@
 param()
 
 $ErrorActionPreference = 'Stop'
+$env:BST_EXPECT_EDITION = 'free'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 
-.\build_exe.ps1 -SkipDeps
+ .\build_exe.ps1 -Edition free -SkipDeps
 python -c @'
 from pathlib import Path
 import subprocess
 
-from core.version import APP_NAME, APP_VERSION
+from core.version import app_version_text
 
 exe = Path('dist/BambuSmartTuner/BambuSmartTuner.exe').resolve()
-for arg, expected in (('--version', f'{APP_NAME} {APP_VERSION}'), ('--check-imports', 'OK')):
-    result = subprocess.run([str(exe), arg], capture_output=True, text=True, timeout=60)
+for arg, expected in (('--version', app_version_text()), ('--check-imports', 'OK')):
+    result = subprocess.run([str(exe), arg], capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=60)
     print(f'{arg}: {result.stdout.strip()} (exit {result.returncode})')
     if result.returncode or result.stdout.strip() != expected:
         raise SystemExit(f'Frozen EXE failed {arg}: expected {expected!r}, stderr={result.stderr!r}')
@@ -32,7 +34,7 @@ if ($iscc) {
 $process = Start-Process -FilePath $compiler -ArgumentList "/DMyAppVersion=$version", 'installer\BambuSmartTuner.iss' -Wait -PassThru -NoNewWindow
 if ($process.ExitCode -ne 0) { throw "ISCC failed with exit code $($process.ExitCode)." }
 
-.\pack_release.ps1 -Version $version -IncludeChecksums
+ .\pack_release.ps1 -Version $version -Edition free -IncludeChecksums
 foreach ($asset in @("BambuSmartTuner-Setup-v$version-win64.exe", "BambuSmartTuner-v$version-win64.zip", 'SHA256SUMS.txt')) {
     if (-not (Test-Path -LiteralPath "release\$asset" -PathType Leaf)) {
         throw "Missing Windows release asset: $asset"

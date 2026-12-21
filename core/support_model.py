@@ -143,11 +143,11 @@ def spacing_for(overhang_area: float) -> tuple[float, str]:
 
 #: 模式对支撑的倾向：速度快慢、接触面精细度
 MODE_SPEED = {          # support_speed = 机型上限 × 该系数
-    "strength": 0.70, "balanced": 0.75, "draft": 0.85,
+    "strength": 0.70, "balanced": 0.75, "quick": 0.78, "draft": 0.85,
     "quality": 0.60, "fine": 0.60, "ultrafine": 0.55,
 }
 MODE_IFACE = {          # support_interface_speed = support_speed × 该系数
-    "strength": 0.60, "balanced": 0.60, "draft": 0.70,
+    "strength": 0.60, "balanced": 0.60, "quick": 0.60, "draft": 0.70,
     "quality": 0.50, "fine": 0.50, "ultrafine": 0.45,
 }
 QUALITY_FAMILY = {"quality", "fine", "ultrafine"}

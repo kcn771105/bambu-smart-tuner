@@ -69,7 +69,7 @@ class ProjectDropZone(QFrame):
         self.state.setVisible(loaded)
         self.load_button.setText("更换…" if loaded else "加载 3mf…")
         self.reload_button.setVisible(loaded)
-        self.warning.setText("⚠ " + " / ".join(warnings) if warnings else "")
+        self.warning.setText("注意｜" + " / ".join(warnings) if warnings else "")
         self.warning.setVisible(bool(warnings))
         if self._set_style_state("loaded", loaded):
             for button in (self.load_button, self.reload_button):

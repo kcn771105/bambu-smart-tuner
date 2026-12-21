@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import updater
-from core.version import APP_VERSION, UPDATE_BRANCH, UPDATE_REPO
+from core.version import UPDATE_BRANCH, UPDATE_REPO, display_name, version_label
 
 
 def _file_identity(path: Path) -> tuple[int, ...] | None:
@@ -102,7 +102,7 @@ class UpdateDialog(QDialog):
         self._verified_path: Path | None = None
         self._verified_identity: tuple[int, ...] | None = None
         self.setObjectName("updateDialog")
-        self.setWindowTitle("Bambu Smart Tuner 主线更新")
+        self.setWindowTitle(f"{display_name()} 主线更新")
         self.setWindowModality(Qt.WindowModality.WindowModal)
 
         layout = QVBoxLayout(self)
@@ -114,7 +114,7 @@ class UpdateDialog(QDialog):
         title.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(title)
         published = release.published_at[:10] if release.published_at else "未提供"
-        version = QLabel(f"当前版本 v{APP_VERSION}  ·  {UPDATE_BRANCH} 分支  ·  发布日期 {published}")
+        version = QLabel(f"当前版本 v{version_label()}  ·  {UPDATE_BRANCH} 分支  ·  发布日期 {published}")
         version.setObjectName("muted")
         version.setTextFormat(Qt.TextFormat.PlainText)
         version.setWordWrap(True)

@@ -251,3 +251,39 @@ def test_cancel_download_allows_retry(qt_update, release, tmp_path, monkeypatch)
     assert dialog.isVisible()
     assert dialog.badge.property("integrity") == "pending"
     assert dialog.detail.text() == "下载已取消。"
+
+def test_disable_public_updates_hides_pill_and_makes_no_request(qt_update, release, monkeypatch):
+    app, settings, track = qt_update
+    settings.setValue("update/cached_json", updater.release_to_json(release))
+    settings.setValue("update/last_check_ts", 0)
+
+    def fail(*args, **kwargs):
+        raise AssertionError("disabled public update check must not fetch")
+
+    monkeypatch.setattr(updater, "fetch_latest_release", fail)
+    window = track(main_window.MainWindow(rules_engine.build_engine()))
+    window._updates.stop()
+    from ui.update_controller import UpdateController
+    controller = UpdateController(window, settings, allow_public_updates=False)
+    window._updates = controller
+    app.processEvents()
+    assert controller.cached is None
+    assert not controller._auto_timer.isActive()
+    assert window.btn_update_pill.isHidden()
+    controller.maybe_auto_check()
+    controller.check(manual=True)
+    assert controller._worker is None
+    assert controller._dialog is None
+    assert "不能覆盖付费版" in window.statusBar().currentMessage()
+    controller.open_dialog(include_ignored=True)
+    assert controller._dialog is None
+
+
+@pytest.mark.skipif(not main_window.HAS_PREMIUM, reason="paid module not installed")
+def test_frozen_paid_window_disables_public_updates(qt_update, monkeypatch):
+    engine = rules_engine.build_engine()
+    rules_path = rules_engine.default_rules_path()
+    monkeypatch.setattr(main_window.sys, "frozen", True, raising=False)
+    window = qt_update[2](main_window.MainWindow(engine, rules_path=rules_path))
+    assert window._updates.allow_public_updates is False
+    assert not window._updates._auto_timer.isActive()

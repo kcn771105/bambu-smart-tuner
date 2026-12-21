@@ -7,7 +7,7 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QThread, QUrl, Signal
+from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
@@ -79,6 +79,7 @@ class ProjectWorkflowMixin:
         self._bed_keep_temp_value = None
         self.project = proj
         self.original_settings = dict(proj.settings)
+        self.baseline_settings = dict(proj.settings)
         self.result = None
         self.last_output = None
         self._reset_verification()
@@ -101,12 +102,20 @@ class ProjectWorkflowMixin:
         # 喷嘴直径与打印机同步：工程里的值优先，下拉自动跳到对应项
         if self.hw and self.hw.nozzle_diameter:
             nz = float(self.hw.nozzle_diameter)
-            idx = self.cmb_nozzle.findData(nz)
-            if idx >= 0:
-                self.cmb_nozzle.setCurrentIndex(idx)
-            else:
-                self.cmb_nozzle.addItem(f"{nz:g} mm（工程值）", nz)
-                self.cmb_nozzle.setCurrentIndex(self.cmb_nozzle.count() - 1)
+            # 非标配喷嘴只在当前工程临时补一条；换工程时清掉上一条，别让下拉越积越长。
+            blocked = self.cmb_nozzle.blockSignals(True)
+            try:
+                for row in range(self.cmb_nozzle.count() - 1, -1, -1):
+                    if self.cmb_nozzle.itemData(row, Qt.ItemDataRole.UserRole + 1):
+                        self.cmb_nozzle.removeItem(row)
+                idx = self.cmb_nozzle.findData(nz)
+                if idx < 0:
+                    self.cmb_nozzle.addItem(f"{nz:g} mm（工程值）", nz)
+                    idx = self.cmb_nozzle.count() - 1
+                    self.cmb_nozzle.setItemData(idx, True, Qt.ItemDataRole.UserRole + 1)
+            finally:
+                self.cmb_nozzle.blockSignals(blocked)
+            self.cmb_nozzle.setCurrentIndex(idx)
         self._render_hw()
 
         self._analyse_model(proj)
@@ -238,7 +247,7 @@ class ProjectWorkflowMixin:
             nozzle_explicit = bool(hw_noz) and abs(float(nozzle) - float(hw_noz)) > 1e-6
 
             res = self.engine.optimize(
-                self.original_settings,
+                self.baseline_settings or self.original_settings,
                 printer_key=printer, filament_key=filament, nozzle=nozzle,
                 mode_key=mode, detection_warnings=warns, detection_notes=notes,
                 filament_overlay=overlay, model_profile=profile, time_cap_pct=cap,
@@ -259,7 +268,11 @@ class ProjectWorkflowMixin:
                 bed_keep_temp=self._bed_keep_temp())
         except Exception:
             self._busy(False)
-            self._log("优化时出错：\n" + traceback.format_exc(), "err")
+            self.log_drawer.begin_run()
+            try:
+                self._log("优化时出错：\n" + traceback.format_exc(), "err")
+            finally:
+                self.log_drawer.end_run()
             if not silent:
                 QMessageBox.critical(self, "优化失败", "规则计算异常，详情见下方日志。")
             return
@@ -280,23 +293,28 @@ class ProjectWorkflowMixin:
         self.btn_report.setEnabled(True)
         self._busy(False)
 
-        self._log("—— 优化完成 ——", "ok")
-        self._log(f"机型 {res.printer_label} ｜ 耗材 {res.filament_label} ｜ 喷嘴 {res.nozzle:g} mm ｜ 模式 {res.mode_label}")
-        self._log(f"改动 {changed} 项，预计打印时长变化 {delta:+.1f}%（{res.time.text if res.time else ''}）")
-        for w in res.warnings:
-            self._log("⚠ " + w, "warn")
-        for n in res.notes:
-            self._log("· " + n)
-        if res.skipped:
-            names = "、".join(r.label for r in res.skipped)
-            self._log(f"工程里没有这些键，只给推荐值不写入：{names}", "warn")
-        if getattr(res, "blocked", None):
-            by_scope: dict[str, int] = {}
-            for r in res.blocked:
-                by_scope[r.scope] = by_scope.get(r.scope, 0) + 1
-            detail = "、".join(f"{scope.SCOPE_LABEL.get(k, k)} {v} 项"
-                              for k, v in sorted(by_scope.items()))
-            self._log(f"按你的要求，这些页的参数只读不改：{detail}。", "warn")
+        # 本次优化的诊断只保留最新一轮：反复重算时警告数与日志条目不会滚雪球。
+        self.log_drawer.begin_run()
+        try:
+            self._log("—— 优化完成 ——", "ok")
+            self._log(f"机型 {res.printer_label} ｜ 耗材 {res.filament_label} ｜ 喷嘴 {res.nozzle:g} mm ｜ 模式 {res.mode_label}")
+            self._log(f"改动 {changed} 项，预计打印时长变化 {delta:+.1f}%（{res.time.text if res.time else ''}）")
+            for w in res.warnings:
+                self._log("注意｜" + w, "warn")
+            for n in res.notes:
+                self._log("· " + n)
+            if res.skipped:
+                names = "、".join(r.label for r in res.skipped)
+                self._log(f"工程里没有这些键，只给推荐值不写入：{names}", "warn")
+            if getattr(res, "blocked", None):
+                by_scope: dict[str, int] = {}
+                for r in res.blocked:
+                    by_scope[r.scope] = by_scope.get(r.scope, 0) + 1
+                detail = "、".join(f"{scope.SCOPE_LABEL.get(k, k)} {v} 项"
+                                  for k, v in sorted(by_scope.items()))
+                self._log(f"按你的要求，这些页的参数只读不改：{detail}。", "warn")
+        finally:
+            self.log_drawer.end_run()
         if silent:
             self.statusBar().showMessage(f"已自动按「{res.mode_label}」重算", 4000)
 
@@ -311,7 +329,7 @@ class ProjectWorkflowMixin:
         exe = slice_check.find_studio()
         if not exe:
             self.lbl_slice.setText("没找到 bambu-studio.exe（装完 Bambu Studio 再试，或把路径告诉作者）。")
-            self._log("⚠ 没找到 bambu-studio.exe，跳过切片核对。", "err")
+            self._log("注意｜没找到 bambu-studio.exe，跳过切片核对。", "err")
             return
 
         want = {}
@@ -343,7 +361,7 @@ class ProjectWorkflowMixin:
         try:
             self._render_slice(res)
         except Exception:
-            self._log("⚠ 切片核对结果渲染失败：" + traceback.format_exc(), "err")
+            self._log("注意｜切片核对结果渲染失败：" + traceback.format_exc(), "err")
 
     def on_save_3mf(self) -> None:
         if not self.project or not self.result:
@@ -419,7 +437,9 @@ class ProjectWorkflowMixin:
         self.last_output = out
         self.btn_open_dir.setEnabled(True)
 
-        # 让下一次优化以「已写入文件」为基准，避免重复点保存时基准错位
+        # 刷新界面侧的原值（机型/热端/板面显示跟随已写入的文件）；优化输入基线
+        # baseline_settings 保持加载时的快照不动，这样「保存 → 重新计算」得到同一组参数，
+        # 不会把已经优化过的值当成新原值再降一遍。
         self.original_settings = dict(self.project.settings)
         self._log(f"已写入 {len(written)} 项工艺参数，跳过 {len(skipped)} 项（工程里无此键）。", "ok")
         if machine_written:
@@ -427,7 +447,7 @@ class ProjectWorkflowMixin:
         for n in mp.notes:
             self._log("· " + n)
         for w in mp.warnings:
-            self._log("⚠ " + w, "warn")
+            self._log("注意｜" + w, "warn")
         if filament_written and fp.name:
             self._log(f"耗材已另存为「{fp.name}」（{filament_written} 项）："
                       "Studio 打开后会显示成一份改过但未保存的耗材，"
@@ -449,11 +469,11 @@ class ProjectWorkflowMixin:
             self._log(f"工艺档已标为自定义：print_settings_id = {renamed}"
                       f"（Studio 会采用文件里的参数，不会再回退到同名系统预设）", "info")
         if problems:
-            self._log("⚠ 保存自检发现写入不一致：" + "；".join(problems[:6]), "err")
+            self._log("注意｜保存自检发现写入不一致：" + "；".join(problems[:6]), "err")
         else:
             self._log("保存自检通过：新 3mf 里的参数与表格里显示的完全一致。", "ok")
         if fp_changed:
-            self._log("⚠ 检测到 Bambu Studio 预设目录在一次保存期间发生变化（不该发生）："
+            self._log("注意｜检测到 Bambu Studio 预设目录在一次保存期间发生变化（不该发生）："
                       + "；".join(fp_changed[:6]), "err")
         else:
             self._log("预设隔离检查通过：Bambu Studio 的耗材/工艺/机型预设一个都没动。", "ok")

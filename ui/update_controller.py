@@ -8,16 +8,18 @@ from PySide6.QtCore import QObject, QSettings, QTimer
 from PySide6.QtWidgets import QApplication, QMainWindow
 
 from core import updater
-from core.version import APP_VERSION, is_newer_version, parse_stable_version
+from core.version import is_newer_version, parse_stable_version, version_label
 from ui.dialogs.update_dialog import UpdateCheckWorker, UpdateDialog
 
 
 class UpdateController(QObject):
-    def __init__(self, window: QMainWindow, settings: QSettings):
+    def __init__(self, window: QMainWindow, settings: QSettings, *, allow_public_updates: bool = True):
         super().__init__(window)
         self.window = window
         self.settings = settings
-        self.cached = updater.release_from_json(settings.value("update/cached_json", "", type=str))
+        self.allow_public_updates = bool(allow_public_updates)
+        self.cached = (updater.release_from_json(settings.value("update/cached_json", "", type=str))
+                       if self.allow_public_updates else None)
         self._worker: UpdateCheckWorker | None = None
         self._dialog: UpdateDialog | None = None
         self._manual = False
@@ -26,10 +28,12 @@ class UpdateController(QObject):
         self._auto_timer = QTimer(self)
         self._auto_timer.setSingleShot(True)
         self._auto_timer.timeout.connect(window._maybe_auto_check_update)
-        self._auto_timer.start(2500)
+        if self.allow_public_updates:
+            self._auto_timer.start(2500)
 
     def maybe_auto_check(self) -> None:
-        if (QApplication.platformName() == "offscreen"
+        if (not self.allow_public_updates
+                or QApplication.platformName() == "offscreen"
                 or os.environ.get("QT_QPA_PLATFORM") == "offscreen"
                 or "PYTEST_CURRENT_TEST" in os.environ
                 or os.environ.get("BST_DISABLE_UPDATE_CHECK") == "1"
@@ -43,6 +47,8 @@ class UpdateController(QObject):
             self.check(manual=False)
 
     def _available(self) -> updater.ReleaseInfo | None:
+        if not self.allow_public_updates:
+            return None
         release = self.cached
         if release is None or not is_newer_version(release.tag_name):
             return None
@@ -56,6 +62,11 @@ class UpdateController(QObject):
         self.window.btn_update_pill.setVisible(available is not None)
 
     def check(self, manual: bool) -> None:
+        if not self.allow_public_updates:
+            if manual:
+                self.window.statusBar().showMessage(
+                    "付费版随主线由发行方同步提供，公开免费更新不能覆盖付费版。", 9000)
+            return
         self._manual |= manual
         if manual:
             self.window.statusBar().showMessage("正在检查主线更新…")
@@ -96,10 +107,12 @@ class UpdateController(QObject):
             self.window.statusBar().clearMessage()
             self.open_dialog(include_ignored=True)
         else:
-            message = f"当前版本 v{APP_VERSION} 已是最新主线版本。"
+            message = f"当前版本 v{version_label()} 已是最新主线版本。"
             self.window.statusBar().showMessage(message, 6000)
 
     def open_dialog(self, include_ignored: bool = False) -> None:
+        if not self.allow_public_updates:
+            return
         if self._dialog is not None:
             self._dialog.raise_()
             self._dialog.activateWindow()

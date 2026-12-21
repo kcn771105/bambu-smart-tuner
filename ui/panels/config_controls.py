@@ -46,7 +46,7 @@ class ConfigControlsMixin:
                         keep = thermal.read_bed_temp(self.original_settings, bed_now)
                         self._bed_keep_temp_value = keep
                         self._log(
-                            f"⚠ 工程用的是「{thermal.plate_label(bed_now)}」，"
+                            f"注意｜工程用的是「{thermal.plate_label(bed_now)}」，"
                             f"但本机 Studio 的板子里没有它 —— 已换成"
                             f"「{thermal.plate_label(fallback)}」"
                             + (f"，并把板温以原来的 {keep:.0f}°C 为基准（室温修正照常叠加）。"
@@ -54,7 +54,7 @@ class ConfigControlsMixin:
                             "warn")
                     else:
                         self._log(
-                            f"⚠ 工程用的是「{thermal.plate_label(bed_now)}」，"
+                            f"注意｜工程用的是「{thermal.plate_label(bed_now)}」，"
                             f"本机 Studio 也不认识替代板 —— 按「跟随工程」处理，"
                             f"板温/风速仍按工程里的板子算。", "warn")
         except Exception:
@@ -69,7 +69,7 @@ class ConfigControlsMixin:
             f"原始值：printer_model={det.printer_raw or '—'} · "
             f"filament_type={det.filament_raw or '—'} · nozzle={nozzle_s} mm")
         if det.warnings:
-            self.lbl_warn.setText("⚠ " + " / ".join(det.warnings))
+            self.lbl_warn.setText("注意｜" + " / ".join(det.warnings))
             self.lbl_warn.setVisible(True)
         else:
             self.lbl_warn.setVisible(False)
@@ -293,16 +293,16 @@ class ConfigControlsMixin:
         psid = self._current_printer_psid()
         hidden = []
         for p in presets:
-            mark = "" if p.resolvable else "  ⚠"
+            mark = "" if p.resolvable else "  注意"
             problem = preset_names.compat_problem(p.name, psid)
             if problem:
-                mark = "  ⚠"
+                mark = "  注意"
                 hidden.append((p.name, problem))
             self.cmb_custom.addItem(f"{p.name}{mark}", p.name)
             i = self.cmb_custom.count() - 1
             tip = p.display_detail
             if problem:
-                tip = f"{tip}\n⚠ {problem}"
+                tip = f"{tip}\n注意：{problem}"
             self.cmb_custom.setItemData(i, tip, Qt.ItemDataRole.ToolTipRole)
         self.cmb_custom.setEnabled(bool(presets))
         self._suppress = False
@@ -324,7 +324,7 @@ class ConfigControlsMixin:
             self._log(f"  · {p.name} ← {p.family} ｜ {p.display_detail}{tail}")
         if hidden:
             self._log(f"有 {len(hidden)} 支预设在你当前机型（{psid}）上 Studio 不会列出来，"
-                      "它们标了 ⚠ —— 不是预设丢了，是父预设只认别的机器：", "warn")
+                      "它们标了「注意」 —— 不是预设丢了，是父预设只认别的机器：", "warn")
             for name, problem in hidden[:6]:
                 self._log(f"  · {name}：{problem}", "warn")
         if not quiet:

@@ -1,6 +1,7 @@
 """方案 A 工作台集成测试，使用仓库样例与真实 Qt 控件。"""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -174,14 +175,19 @@ def test_theme_zoom_and_state_persist(workbench):
     assert restored.btn_save.sizeHint().height() > base_size.height()
 
 
-def test_navigation_switches_all_four_pages(workbench):
+def test_navigation_switches_all_pages(workbench):
     app, create, _ = workbench
     window = create(load=True)
     window.resize(1040, 680)
     app.processEvents()
     pages = (window.work_splitter, window.rp_table, window.cov_tree, window.help_browser)
+    if main_window.HAS_PREMIUM:
+        pages += (window.premium_tabs,)
     assert window.pages.count() == len(pages)
-    for index in (1, 2, 3, 0):
+    assert len(pages) >= 4
+    assert len(window.nav_rail.buttons) == len(pages)
+    order = tuple(range(1, len(pages))) + (0,)
+    for index in order:
         button = window.nav_rail.buttons[index]
         button.click()
         app.processEvents()
@@ -351,18 +357,25 @@ def test_mode_rows_fill_the_same_width_after_zoom_and_theme_changes(workbench):
     window = create()
     window.resize(1040, 680)
     selector = window.mode_selector
-    rows = (("strength", "quality", "balanced", "speed"), ("draft", "fine", "ultrafine"))
+    # 列数随字号自适应（4 列放不下最长的「表面质量」时退成 2 列），按实际列数分行检查。
     for zoom, theme in ((1, "light"), (1.6, "dark"), (0.8, "light")):
         window._set_ui_zoom(zoom)
         window._set_theme(theme)
         app.processEvents()
-        row_bounds = [[_window_rect(selector, selector.radios[key]) for key in keys] for keys in rows]
+        columns = selector.columns()
+        assert columns in (2, 4), "8 个档位只按 4 或 2 列排，避免最后一行留空位"
+        keys = list(selector.radios)
+        rows = [keys[i:i + columns] for i in range(0, len(keys), columns)]
+        row_bounds = [[_window_rect(selector, selector.radios[key]) for key in row] for row in rows]
+        need = selector.min_button_width()
         for bounds in row_bounds:
             assert bounds[0].left() == 0 and bounds[-1].right() == selector.rect().right()
             assert len({r.top() for r in bounds}) == len({r.bottom() for r in bounds}) == 1
             assert max(r.width() for r in bounds) - min(r.width() for r in bounds) <= 1
             assert all(left.right() < right.left() for left, right in zip(bounds, bounds[1:]))
-        assert row_bounds[0][0].bottom() < row_bounds[1][0].top()
+            assert bounds[0].width() >= need, "档位名字不能因放大而被省略号吃掉"
+        for upper, lower in zip(row_bounds, row_bounds[1:]):
+            assert upper[0].bottom() < lower[0].top()
     assert selector.group.checkedButton() is selector.radios["balanced"]
     selector.radios["ultrafine"].click()
     assert selector.group.checkedButton() is selector.radios["ultrafine"]
@@ -504,3 +517,165 @@ def test_workbench_fits_window_and_actions_stay_visible(workbench, width, height
             assert button.isVisible()
             assert window.rect().contains(_window_rect(window, button))
             assert button.fontMetrics().horizontalAdvance(button.text()) <= button.contentsRect().width()
+
+
+def test_repeated_recalculation_replaces_run_diagnostics_instead_of_stacking(workbench):
+    app, create, _ = workbench
+    window = create()
+    window.load_file(BUNDLED)
+    app.processEvents()
+    drawer = window.log_drawer
+    entries = len(drawer._entries)
+    warnings, errors = drawer.warning_count, drawer.error_count
+    assert entries and warnings > 0
+    assert drawer.log_view.toPlainText().count("—— 优化完成 ——") == 1
+    for _ in range(5):
+        window.run_optimize(silent=True)
+        app.processEvents()
+    text = drawer.log_view.toPlainText()
+    assert text.count("—— 优化完成 ——") == 1
+    assert len(drawer._entries) == entries
+    assert (drawer.warning_count, drawer.error_count) == (warnings, errors)
+    assert window.kpi_bar.risks.text() == f"{warnings + errors} 项"
+    assert drawer.warning_badge.text() == f"警告 {warnings}"
+    assert drawer.error_badge.text() == f"错误 {errors}"
+
+    window._set_theme("dark")
+    app.processEvents()
+    assert drawer.log_view.toPlainText().count("—— 优化完成 ——") == 1
+    assert (drawer.warning_count, drawer.error_count) == (warnings, errors)
+    window._set_theme("light")
+    app.processEvents()
+
+    # 清空日志会把「本次优化」之外的加载期告警一并清掉，重算后只应留下最新一轮
+    outside_warnings = sum(1 for e in drawer._entries if e[2] == "warn" and e[3] != "run")
+    drawer.clear()
+    window.run_optimize(silent=True)
+    app.processEvents()
+    assert drawer.log_view.toPlainText().count("—— 优化完成 ——") == 1
+    assert (drawer.warning_count, drawer.error_count) == (warnings - outside_warnings, errors)
+    second = len(drawer._entries)
+    window.run_optimize(silent=True)
+    assert len(drawer._entries) == second
+    assert drawer.warning_count == warnings - outside_warnings
+
+
+def test_recalculation_keeps_logs_outside_the_run_block(workbench):
+    app, create, _ = workbench
+    window = create()
+    window.load_file(BUNDLED)
+    drawer = window.log_drawer
+    window._log("保存回执：自检通过", "ok")
+    for _ in range(3):
+        window.run_optimize(silent=True)
+    app.processEvents()
+    text = drawer.log_view.toPlainText()
+    assert text.count("保存回执：自检通过") == 1
+    assert text.count("已加载") == 1
+    assert text.count("—— 优化完成 ——") == 1
+    # 保存回执属于本轮之外，仍然排在本次优化条目之前（保持时间顺序）
+    assert drawer._entries.index(next(e for e in drawer._entries if "保存回执" in e[1])) < \
+        drawer._entries.index(next(e for e in drawer._entries if "优化完成" in e[1]))
+
+
+def test_failed_recalculation_replaces_previous_error_instead_of_stacking(workbench, monkeypatch):
+    app, create, _ = workbench
+    window = create(load=True)
+    drawer = window.log_drawer
+    # 上一轮成功优化的告警属于「上一轮」：报错后应被本轮错误替换，只留加载期告警
+    outside_warnings = sum(1 for e in drawer._entries if e[2] == "warn" and e[3] != "run")
+    previous = window.result
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("模拟规则计算异常")
+
+    monkeypatch.setattr(window.engine, "optimize", boom)
+    for _ in range(3):
+        window.run_optimize(silent=True)
+    app.processEvents()
+    text = drawer.log_view.toPlainText()
+    # 回溯里源码行与末行各提到一次异常文本，按带异常类型那行计数才算一次报错
+    assert text.count("RuntimeError: 模拟规则计算异常") == 1
+    assert text.count("优化时出错") == 1
+    assert drawer.error_count == 1
+    assert drawer.warning_count == outside_warnings
+    assert window.result is previous
+    assert "—— 优化完成 ——" not in text
+    assert window.kpi_bar.risks.text() == f"{outside_warnings + 1} 项"
+
+
+def test_save_then_recalculate_keeps_the_same_optimization_baseline(workbench, tmp_path, monkeypatch):
+    """保存会刷新界面侧原值，但优化输入基线保持加载时快照：保存后重算不应把结果再优化一遍。"""
+    app, create, _ = workbench
+    from core import threemf
+
+    window = create()
+    monkeypatch.setattr(QMessageBox, "information",
+                        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok))
+    monkeypatch.setattr(QMessageBox, "critical",
+                        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok))
+    window.load_file(BUNDLED)
+    app.processEvents()
+    first = dict(window.result.write_values)
+    first_changed = window.result.changed_count
+    assert first
+
+    window.ed_out.setText(str(tmp_path / "first.3mf"))
+    window.btn_save.click()
+    app.processEvents()
+    assert window.last_output == tmp_path / "first.3mf"
+    # 保存把优化值写进了内存工程，original_settings 已刷新为写入后的值
+    assert window.original_settings == window.project.settings
+    assert window.baseline_settings != window.original_settings or dict(window.baseline_settings) == dict(
+        threemf.ThreeMfProject.load(BUNDLED).settings)
+    warnings = window.log_drawer.warning_count
+
+    window.run_optimize(silent=True)
+    app.processEvents()
+    assert dict(window.result.write_values) == first
+    assert window.result.changed_count == first_changed
+    assert window.log_drawer.warning_count == warnings
+    assert window.kpi_bar.risks.text() == f"{warnings} 项"
+
+    # 再保存一次：文件里的值仍是同一组优化值，没有二次偏移
+    window.ed_out.setText(str(tmp_path / "second.3mf"))
+    window.btn_save.click()
+    app.processEvents()
+    assert window.last_output == tmp_path / "second.3mf"
+    second = threemf.ThreeMfProject.load(tmp_path / "second.3mf").settings
+    for key, value in first.items():
+        assert str(second.get(key)).strip() == str(value).strip(), key
+
+
+def test_project_nozzle_dropdown_replaces_temporary_entry_between_projects(workbench, monkeypatch):
+    """非常规喷嘴只在当前工程临时补一行；换工程先清旧临时行，下拉不会越积越长。"""
+    app, create, _ = workbench
+    from core import hardware
+
+    window = create()
+    app.processEvents()
+    stock = [window.cmb_nozzle.itemData(i) for i in range(window.cmb_nozzle.count())]
+    assert stock
+    real_read = hardware.read
+    state = {"nozzle": 0.4}
+
+    def fake_read(project):
+        info = real_read(project)
+        info.nozzle_diameter = state["nozzle"]
+        return info
+
+    monkeypatch.setattr(hardware, "read", fake_read)
+    flag = Qt.ItemDataRole.UserRole + 1
+    for index, nozzle in enumerate((0.5, 0.5, 0.3, 0.4, 0.4, 0.3)):
+        state["nozzle"] = nozzle
+        window.load_file(BUNDLED)
+        app.processEvents()
+        assert window.cmb_nozzle.currentData() == pytest.approx(nozzle), index
+        synthetic = [i for i in range(window.cmb_nozzle.count())
+                     if window.cmb_nozzle.itemData(i, flag)]
+        if nozzle in stock:
+            assert synthetic == [] and window.cmb_nozzle.count() == len(stock), index
+        else:
+            assert len(synthetic) == 1 and window.cmb_nozzle.count() == len(stock) + 1, index
+            assert "工程值" in window.cmb_nozzle.itemText(synthetic[0])
+

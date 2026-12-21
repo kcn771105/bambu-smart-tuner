@@ -53,6 +53,7 @@ class GeomCtx:
     wall_thickness: float = 0.0          # 平均壁厚
     fill_ratio: float = 0.0              # 体积 / 包围盒体积
     top_cap_ratio: float = 1.0           # 顶面封闭度（开口容器 < 0.15）
+    top_span_ratio: float = 1.0          # 顶面张开度（尖顶/球极 ≈ 0、真敞口 ≈ 1）
     neck_ratio: float = 1.0              # 中段宽度 / 最大宽度
     footprint_mm2: float = 0.0
     mid_width_mm: float = 0.0
@@ -69,7 +70,10 @@ class GeomCtx:
 
     @property
     def is_open(self) -> bool:
-        return self.top_cap_ratio < 0.15
+        # 与 model_analysis.ObjectProfile.is_open_container 同一口径：
+        # 只看封闭度会把锥尖/球极/低面数网格误判成开口容器。
+        return (self.top_cap_ratio < 0.15 and self.fill_ratio < 0.5
+                and self.top_span_ratio >= 0.2)
 
     @property
     def is_multi(self) -> bool:
@@ -92,8 +96,10 @@ def build_ctx(profile: model_analysis.ModelProfile) -> GeomCtx:
     ctx.volume_cm3 = sum(o.volume_cm3 for o in objs)
     ctx.max_volume_cm3 = max(o.volume_cm3 for o in objs)
 
-    def worst(attr: str, mode: str = "max") -> float:
-        vals = [getattr(o, attr) for o in objs]
+    def worst(attr: str, mode: str = "max", default: float | None = None) -> float:
+        vals = [getattr(o, attr, default) for o in objs]
+        if any(v is None for v in vals):
+            return 1.0 if mode == "min" else 0.0
         return (max(vals) if mode == "max" else min(vals))
 
     ctx.slender = worst("slender")
@@ -102,6 +108,7 @@ def build_ctx(profile: model_analysis.ModelProfile) -> GeomCtx:
     ctx.wall_thickness = worst("wall_thickness", "min")
     ctx.fill_ratio = worst("fill_ratio", "min")
     ctx.top_cap_ratio = worst("top_cap_ratio", "min")
+    ctx.top_span_ratio = worst("top_span_ratio", "min", 1.0)
     ctx.neck_ratio = worst("neck_ratio", "min")
     ctx.overhang_max = worst("overhang_ratio")
     ctx.footprint_mm2 = sum(o.footprint for o in objs)
@@ -122,7 +129,7 @@ CONDS: dict[str, Callable[[GeomCtx], bool]] = {
     "thin_lt_1_8":       lambda c: c.wall_thickness > 0 and c.wall_thickness < 1.8,
     "thin_lt_1_2":       lambda c: c.wall_thickness > 0 and c.wall_thickness < 1.2,
     "solid_gt_0_55":     lambda c: c.fill_ratio > 0.55,
-    "open_top":          lambda c: c.top_cap_ratio < 0.15,
+    "open_top":          lambda c: c.is_open,
     "narrow_neck":       lambda c: c.neck_ratio < 0.6,
     "long_bar":          lambda c: c.plan_aspect < 0.45,
     "overhang_gt_0_12":  lambda c: c.overhang_ratio >= 0.12,
@@ -186,8 +193,10 @@ RULES: list[Rule] = [
     _r("initial_layer_print_height", "flat_lt_0_15", {"mul": 0.85},
        "超薄板首层压薄，避免翘边"),
     _r("initial_layer_print_height", "always", {"mul": 1.0}, "首层高度跟随基准", priority=99),
-    _r("spiral_mode", "open_top", {"set": True},
-       "开口容器启用螺旋模式，层间无缝"),
+    # 注意：这里绝不能自动打开 spiral_mode（螺旋花瓶模式）。它会强制单外壁、
+    # 无填充、无顶面，几何规则只看顶面是否开口，分不清「光面花瓶」和
+    # 「带把手/耳/底座的杯子」，也分不清收尖的封闭件——一开就把模型打成空壳。
+    # 螺旋模式只能由用户通过「特殊模式」显式选择（见 rules_engine 7.89）。
     _r("spiral_mode_smooth", "open_top", {"set": True},
        "开口容器启用螺旋 XY 平滑"),
     _r("spiral_mode_max_xy_smoothing", "open_top", {"set": 60},
@@ -453,6 +462,11 @@ def apply(ctx: GeomCtx, mode: str = "balanced",
     """按几何事实算出参数动作。
 
     返回 (ops, 说明列表)。说明里逐条写清「哪个几何特征 → 哪个参数 → 怎么调」。
+
+    安全闸：几何层永远不自动打开 ``spiral_mode``（螺旋花瓶模式）。它会强制
+    单外壁/无填充/无顶面，而几何层分不清光面花瓶与带把手的杯子，也分不清
+    收尖的封闭件；即使用户的旧规则库里还留着这条规则，这里也一律跳过。
+    螺旋模式只由用户在「特殊模式」里显式启用。
     """
     rules = rules if rules is not None else RULES
     ops: dict[str, dict] = {}
@@ -466,6 +480,8 @@ def apply(ctx: GeomCtx, mode: str = "balanced",
     ordered = sorted(range(len(rules)), key=lambda i: (rules[i].priority, i))
     for i in ordered:
         rule = rules[i]
+        if rule.key == "spiral_mode":
+            continue
         if rule.modes and mode not in rule.modes and not (set(rule.modes) & hit_modes):
             continue
         fn = CONDS.get(rule.cond)
@@ -549,7 +565,7 @@ COND_DESC: dict[str, str] = {
     "thin_lt_1_8": "平均壁厚 < 1.8 mm（薄壁/镂空）",
     "thin_lt_1_2": "平均壁厚 < 1.2 mm（极薄）",
     "solid_gt_0_55": "填充率 > 0.55（实心厚件）",
-    "open_top": "顶面封闭度 < 0.15（开口容器）",
+    "open_top": "敞口容器：顶面封闭度 < 0.15 且填充率 < 0.5 且顶部张开度 ≥ 0.2（尖顶/球极不算）",
     "narrow_neck": "中段宽度 / 最大宽度 < 0.6（细腰）",
     "long_bar": "平面长宽比 < 0.45（细长条）",
     "overhang_gt_0_12": "悬垂面占比 ≥ 12%",

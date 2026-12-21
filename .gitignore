@@ -51,3 +51,35 @@ _slice_test/
 .dsh-pilot/
 _tts/
 _video/
+
+tmp/
+# ---- 支付服务本机密钥/配置（绝不提交） ----
+server/payment_config.json
+server/*.pem
+server/secrets/
+
+# ---- 付费版私有源码、卖方工具与私有发行说明（不进公开仓库） ----
+/premium/
+/server/
+/samples/premium/
+/docs/examples/
+/ui/pages/premium_page.py
+/ui/widgets/payment_dialog.py
+/ui/widgets/premium_result_summary.py
+/tools/premium_license_admin.py
+/tools/make_precision_samples.py
+/tools/run_premium_demo.py
+/tools/build_paid_release.ps1
+/requirements-payment.txt
+/installer/BambuSmartTunerPaid.iss
+/docs/高级精度模块（付费可选包）.md
+/docs/微信支付购买模块接入说明.md
+/docs/测试模型包说明-v*.txt
+/docs/发行说明-v*-paid.md
+/docs/私有付费发行说明.md
+/tests/test_premium.py
+/tests/test_premium_brief.py
+/tests/test_payment_server.py
+/tests/test_model_preview.py
+/tests/test_thermal_simulation.py
+/tests/test_paid_*.py

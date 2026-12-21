@@ -2,6 +2,8 @@ name: Windows Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v[0-9]+.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+'
@@ -16,7 +18,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: windows-release-${{ inputs.tag || github.ref_name }}
+  group: windows-release-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
@@ -35,40 +37,86 @@ jobs:
         with:
           python-version: '3.12'
           architecture: x64
-      - name: Verify stable tag, main ancestry and source versions
+      - name: Resolve release tag and source versions
+        id: prep
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
         run: |
+          $event = $env:GITHUB_EVENT_NAME
           $tag = $env:RELEASE_TAG
-          if ($tag -cnotmatch '\Av[0-9]+\.[0-9]+(?:\.[0-9]+)?\z') {
-            throw "Invalid stable release tag: $tag"
-          }
-          $target = git rev-parse --verify "refs/tags/${tag}^{commit}"
-          if ($LASTEXITCODE -ne 0) { throw "Cannot resolve existing tag $tag." }
-          if ($env:GITHUB_EVENT_NAME -eq 'push') {
-            $eventTarget = git rev-parse --verify "$($env:GITHUB_SHA)^{commit}"
-            if ($LASTEXITCODE -ne 0 -or $eventTarget -ne $target) {
-              throw "Tag $tag does not point to the workflow's commit."
+          $publish = 'true'
+
+          if ($event -eq 'push' -and $env:GITHUB_REF_TYPE -eq 'branch') {
+            # main 推送：版本号来自 core/version.py，有新增版本才自动打 tag 并发布。
+            $version = python -c 'from core.version import APP_VERSION; print(APP_VERSION)'
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot load APP_VERSION.' }
+            $rulesVersion = (Get-Content -LiteralPath rules/BambuRules.json -Raw | ConvertFrom-Json).meta.version
+            if ($version -cne $rulesVersion) {
+              throw "Version mismatch: APP_VERSION=$version, rules meta.version=$rulesVersion"
+            }
+            $tag = "v$version"
+            $head = git rev-parse "$($env:GITHUB_SHA)^{commit}"
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve pushed commit.' }
+
+            $remote = git ls-remote --tags origin "refs/tags/$tag"
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot query remote tags.' }
+            if ($remote) {
+              $tagCommit = git rev-list -n 1 "refs/tags/$tag"
+              if ($LASTEXITCODE -ne 0) { throw "Cannot resolve local tag $tag." }
+              if ($tagCommit -ne $head) {
+                Write-Host "Version $version is already released at $tagCommit; no version bump in this push, skipping publish."
+                "publish=false" >> $env:GITHUB_OUTPUT
+                exit 0
+              }
+              $target = $tagCommit
+            } else {
+              $created = gh api --method POST "repos/$env:GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$head"
+              if ($LASTEXITCODE -ne 0) { throw "Cannot create tag $tag at $head." }
+              Write-Host "Created tag $tag at $head"
+              $target = $head
+            }
+          } else {
+            # tag 推送 / 手动触发：沿用已存在的稳定 tag。
+            if ($tag -cnotmatch '\Av[0-9]+\.[0-9]+(?:\.[0-9]+)?\z') {
+              throw "Invalid stable release tag: $tag"
+            }
+            $target = git rev-parse --verify "refs/tags/${tag}^{commit}"
+            if ($LASTEXITCODE -ne 0) { throw "Cannot resolve existing tag $tag." }
+            if ($env:GITHUB_EVENT_NAME -eq 'push') {
+              $eventTarget = git rev-parse --verify "$($env:GITHUB_SHA)^{commit}"
+              if ($LASTEXITCODE -ne 0 -or $eventTarget -ne $target) {
+                throw "Tag $tag does not point to the workflow's commit."
+              }
+            }
+            $version = $tag.Substring(1)
+            $appVersion = python -c 'from core.version import APP_VERSION; print(APP_VERSION)'
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot load APP_VERSION from the tagged commit.' }
+            $rulesVersion = (Get-Content -LiteralPath rules/BambuRules.json -Raw | ConvertFrom-Json).meta.version
+            if ($version -cne $appVersion -or $version -cne $rulesVersion) {
+              throw "Version mismatch: tag=$version, APP_VERSION=$appVersion, rules meta.version=$rulesVersion"
             }
           }
+
           git merge-base --is-ancestor $target origin/main
-          if ($LASTEXITCODE -ne 0) { throw "Tag $tag must point to a commit in origin/main history." }
+          if ($LASTEXITCODE -ne 0) { throw "Release commit must be in origin/main history." }
           git checkout --detach $target
           if ($LASTEXITCODE -ne 0) { throw "Cannot check out $target." }
 
-          $version = $tag.Substring(1)
-          $appVersion = python -c 'from core.version import APP_VERSION; print(APP_VERSION)'
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot load APP_VERSION from the tagged commit.' }
-          $rulesVersion = (Get-Content -LiteralPath rules/BambuRules.json -Raw | ConvertFrom-Json).meta.version
-          if ($version -cne $appVersion -or $version -cne $rulesVersion) {
-            throw "Version mismatch: tag=$version, APP_VERSION=$appVersion, rules meta.version=$rulesVersion"
-          }
+          "publish=$publish" >> $env:GITHUB_OUTPUT
+          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
       - name: Install dependencies
+        if: steps.prep.outputs.publish == 'true'
         run: python -m pip install -r requirements.txt pytest
       - name: Test
+        if: steps.prep.outputs.publish == 'true'
         run: python -m pytest
       - name: Build, smoke-test and package Windows binaries
+        if: steps.prep.outputs.publish == 'true'
         run: .\tools\build_windows_release.ps1
       - name: Publish stable main release
+        if: steps.prep.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

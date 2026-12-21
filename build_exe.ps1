@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Bambu Smart Tuner 一键打包（PowerShell 版，等价于 build_exe.bat）
 
@@ -7,18 +7,22 @@
     .\build_exe.ps1 -Clean          # 先删 build/dist 再打包（默认就删）
     .\build_exe.ps1 -SkipDeps       # 依赖已装好，跳过 pip
     .\build_exe.ps1 -Mirror tuna    # 用清华镜像装依赖
+    .\build_exe.ps1 -Edition paid   # 私有付费版（同一份核心+premium），不要分发源码
 #>
 [CmdletBinding()]
 param(
     [switch]$Clean,
     [switch]$SkipDeps,
     [ValidateSet('default', 'tuna', 'aliyun')]
-    [string]$Mirror = 'default'
+    [string]$Mirror = 'default',
+    [ValidateSet('free', 'paid')]
+    [string]$Edition = 'free'
 )
 
 $ErrorActionPreference = 'Stop'
 $env:PYTHONIOENCODING = 'utf-8'
 $env:PYTHONUTF8 = '1'
+$env:BST_EDITION = $Edition
 Set-Location $PSScriptRoot
 
 function Step($n, $text) { Write-Host "[$n/5] $text" -ForegroundColor Cyan }
@@ -50,17 +54,23 @@ if ($LASTEXITCODE -ne 0) { throw '无法启动 Python。' }
 Write-Host "    Python $pyver"
 
 Step 2 '检查/安装依赖'
+$reqFile = if ($Edition -eq 'paid') { 'requirements-payment.txt' } else { 'requirements.txt' }
+Write-Host "    构建：$Edition（依赖 $reqFile）"
 if (-not $SkipDeps) {
     $mirrorArg = @()
     if ($Mirror -eq 'tuna') { $mirrorArg = @('-i', 'https://pypi.tuna.tsinghua.edu.cn/simple') }
     if ($Mirror -eq 'aliyun') { $mirrorArg = @('-i', 'https://mirrors.aliyun.com/pypi/simple') }
-    Invoke-Native $py.Path (@('-m', 'pip', 'install', '-r', 'requirements.txt') + $mirrorArg) 'build_pip.log' | Out-Null
+    Invoke-Native $py.Path (@('-m', 'pip', 'install', '-r', $reqFile) + $mirrorArg) 'build_pip.log' | Out-Null
     Write-Host '    依赖已就绪'
 } else {
     Write-Host '    已跳过'
 }
 & $py.Path -c "import PySide6, PyInstaller; print('    PySide6', PySide6.__version__); print('    PyInstaller', PyInstaller.__version__)"
 if ($LASTEXITCODE -ne 0) { throw '无法导入 PySide6 或 PyInstaller。' }
+if ($Edition -eq 'paid') {
+    & $py.Path -c "import qrcode, PIL; print('    qrcode / Pillow 已就绪')"
+    if ($LASTEXITCODE -ne 0) { throw '付费版构建需要 qrcode 与 Pillow；请去掉 -SkipDeps 重试。' }
+}
 
 Step 3 '检查图标'
 if (-not (Test-Path -LiteralPath 'assets\app.ico' -PathType Leaf) -or
@@ -82,11 +92,12 @@ foreach ($d in @('build', 'dist')) {
 Write-Host '    已清理'
 
 Step 5 '打包'
+Write-Host "    版本：$Edition"
 $log = Invoke-Native $py.Path @('-m', 'PyInstaller', 'BambuSmartTuner.spec', '--noconfirm') 'build_pyinstaller.log'
 Write-Host ("    日志：{0}" -f $log)
 
-# 目录版（onedir）：产物在 dist\BambuSmartTuner\，依赖在同级 _internal\
-$appDir = 'dist\BambuSmartTuner'
+# 目录版（onedir）：free=dist\BambuSmartTuner，paid=dist\BambuSmartTuner-Paid
+$appDir = if ($Edition -eq 'paid') { 'dist\BambuSmartTuner-Paid' } else { 'dist\BambuSmartTuner' }
 New-Item -ItemType Directory -Force -Path "$appDir\rules" | Out-Null
 Copy-Item 'rules\BambuRules.json' "$appDir\rules\BambuRules.json" -Force
 if (Test-Path 'README.md') { Copy-Item 'README.md' "$appDir\README.md" -Force }

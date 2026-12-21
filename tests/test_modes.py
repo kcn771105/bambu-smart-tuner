@@ -1,7 +1,8 @@
-"""七档模式的专项测试。
+"""八档模式的专项测试。
 
-背景：模式扩展后一共七档——
+背景：模式扩展后一共八档——
     strength 强度优先 / quality 表面质量优先 / balanced 均衡模式
+    quick 又快又好
     speed 速度优先 / draft 快速草稿 / fine 精细 / ultrafine 超精细
 后三档是按官方过程预设的档位差分生成的：
     draft     ≈ 0.24mm Draft @BBL X1C
@@ -9,7 +10,7 @@
     ultrafine ≈ 0.08mm Extra Fine @BBL X1C
 
 本文件锁住几件事：
-    · 六档模式都在规则库里、都有中文标签、都真的能产出改动
+    · 八档模式都在规则库里、都有中文标签、都真的能产出改动
     · 精细/超精细档的悬垂判定角 = 官方 20° / 15°（不被交叉规则顶回）
     · 草稿档不加厚墙体、不动填充密度（只求快）
     · 模式族映射：fine/ultrafine 继承 quality 族的几何规则
@@ -33,7 +34,7 @@ from tools.make_sample_3mf import build_sample  # noqa: E402
 ENGINE = rules_engine.build_engine()
 RULES = ENGINE.rules
 
-ALL_MODES = ("strength", "quality", "balanced", "speed", "draft", "fine", "ultrafine")
+ALL_MODES = ("strength", "quality", "balanced", "quick", "speed", "draft", "fine", "ultrafine")
 
 
 class TestModeRegistry(unittest.TestCase):

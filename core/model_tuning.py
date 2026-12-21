@@ -42,7 +42,7 @@ BOTTOM_TARGET = 0.6
 
 # 墙圈数上限（按模式）：草稿档不堆墙，强度档允许堆到 6 圈
 LOOP_CAP = {
-    "strength": 6, "balanced": 5, "quality": 5,
+    "strength": 6, "balanced": 5, "quality": 5, "quick": 5,
     "draft": 4, "fine": 5, "ultrafine": 6,
 }
 

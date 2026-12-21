@@ -84,6 +84,10 @@ class ObjectProfile:
     max_bridge_span: float = 0.0    # 最长的一条悬垂边（mm）：越大越像「一大片悬空」
     centre_offset: float = 0.0
     bands: list[BandProfile] = field(default_factory=list)
+    #: 顶面开口的第二个佐证：z 最高的那层薄片里，顶点围出的 XY 包围盒面积
+    #: 占整体 XY 包围盒的比例。尖顶（锥/球极/兔耳尖）只聚在一点 → 接近 0；
+    #: 真正张开的杯口/瓶口四周都有顶点 → 接近 1。默认 1.0 表示「旧数据不做限制」。
+    top_span_ratio: float = 1.0
 
     # ---- 派生指标 ----
     @property
@@ -154,6 +158,9 @@ class ObjectProfile:
         """顶盖占比：最高一段里水平朝上面积占该段包围盒的比例。
 
         花瓶/杯体开口 → 接近 0；封闭盒顶 → 接近 1。
+        仅凭它一项会把「尖顶封闭件 / 低面数网格」误判成开口：尖顶没有水平
+        朝上的面，且侧面三角形重心偏低、最高一段可能是空的。判定开口必须
+        同时看 `top_span_ratio`（见 `is_open_container`）。
         """
         if not self.bands:
             return 0.0
@@ -161,6 +168,19 @@ class ObjectProfile:
         if top.bbox_area <= 1e-9:
             return 0.0
         return min(1.0, top.up_area / top.bbox_area)
+
+    @property
+    def is_open_container(self) -> bool:
+        """是不是真的「敞口容器」（可安全当作杯子/花瓶这类薄壳开口件）。
+
+        三个条件同时成立才算：
+          1. 最高一段几乎没有水平朝上的封顶面（`top_cap_ratio < 0.15`）；
+          2. 填充率 < 0.5（是薄壳，不是被切掉一块的实心体）；
+          3. 最高处确实有一圈张开的轮廓（`top_span_ratio >= 0.2`）——
+             锥尖、球极、兔耳尖这类「收尖」的封闭顶不满足，不再被误判。
+        """
+        return (self.top_cap_ratio < 0.15 and self.fill_ratio < 0.5
+                and self.top_span_ratio >= 0.2)
 
     @property
     def neck_ratio(self) -> float:
@@ -238,7 +258,7 @@ class ObjectProfile:
             out.append("薄壁")
         if self.overhang_ratio > 0.18:
             out.append(f"悬垂重({self.overhang_ratio*100:.0f}%)")
-        if self.top_cap_ratio < 0.15 and self.fill_ratio < 0.5:
+        if self.is_open_container:
             out.append("开口容器")
         if self.neck_ratio < 0.45:
             out.append("带收腰")
@@ -562,6 +582,22 @@ def _analyse_object(oid: str, index: int, verts, tris, m, t, *,
     obj.size_x = maxv[0] - minv[0]
     obj.size_y = maxv[1] - minv[1]
     obj.size_z = maxv[2] - minv[2]
+
+    # 顶面开口佐证：只看 z 最高的那层薄片里的顶点（不受三角形大小/重心影响）
+    top_eps = max(0.4, 0.01 * (zmax - zmin))
+    tx0 = ty0 = float("inf")
+    tx1 = ty1 = float("-inf")
+    for px, py, pz in tv:
+        if pz >= zmax - top_eps:
+            if px < tx0: tx0 = px
+            if px > tx1: tx1 = px
+            if py < ty0: ty0 = py
+            if py > ty1: ty1 = py
+    full_area = obj.size_x * obj.size_y
+    if tx1 >= tx0 and ty1 >= ty0 and full_area > 1e-9:
+        obj.top_span_ratio = min(1.0, (tx1 - tx0) * (ty1 - ty0) / full_area)
+    else:
+        obj.top_span_ratio = 0.0
 
     if obj.volume > 1e-9:
         cx /= vol

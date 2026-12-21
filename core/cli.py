@@ -359,6 +359,201 @@ def cmd_verify(a) -> int:
     return 0 if bad == 0 else 2
 
 
+# ------------------------------------------------------------------ 可选付费几何模块命令
+# 免费核心路径不 import premium；只有这两个子命令被调用时才按需导入独立可选包。
+
+def _premium():
+    try:
+        from premium import licensing, precision_common, tolerance_compensation, assembly_precheck
+    except ImportError as exc:
+        print(f"未安装可选付费几何包 premium/：{exc}", file=sys.stderr)
+        return None
+    return licensing, precision_common, tolerance_compensation, assembly_precheck
+
+
+def cmd_tolcomp(a) -> int:
+    mods = _premium()
+    if mods is None:
+        return 3
+    licensing, precision_common, tolcomp, _asm = mods
+    try:
+        licensing.require_authorized("tolerance_compensation")
+    except licensing.LicenseError as exc:
+        print(f"未授权：{exc}", file=sys.stderr)
+        return 4
+    intents: dict[str, str] = {}
+    for item in a.intent or []:
+        if "=" not in item:
+            print(f"--intent 需要 OBJECT_ID=KIND：{item!r}", file=sys.stderr)
+            return 2
+        k, v = item.split("=", 1)
+        intents[k.strip()] = v.strip()
+    try:
+        res = tolcomp.compensate_file(a.file, a.out, fit=a.fit, intents=intents,
+                                      rules_path=a.rules, report_dir=a.report_dir,
+                                      report_stem=a.stem)
+    except precision_common.PrecisionError as exc:
+        print(f"智能公差补偿失败：{exc}", file=sys.stderr)
+        return 2
+    rep = res["report"]
+    counts = rep.get("counts", {})
+    print(f"已输出模型副本：{res['out_path']}")
+    print(f"规则表：{rep['rules']['version']}（{rep['rules']['calibration']['label']}）  预设：{rep['request']['fit_label']}")
+    print(f"识别特征 {counts.get('recognized_features', 0)} 个：已建议补偿 {counts.get('advised', 0)}，"
+          f"已跳过(上次已补偿) {counts.get('already_compensated', 0)}，未确认未改 {counts.get('ambiguous_not_modified', 0)}")
+    for it in rep.get("items", []):
+        print(f"  - [{it['disposition']}] {it['type']} {it['object_id']} Φ{it['diameter_mm']:.2f} mm  "
+              f"建议 {it.get('suggested_change_mm')} mm  置信度 {it.get('confidence')}")
+        for w in it.get("warnings", []):
+            print(f"      ⚠ {w}")
+    for w in rep.get("warnings", []):
+        print(f"  ⚠ {w}")
+    print(f"报告：{res['report_path']}")
+    print(f"说明：{res['markdown_path']}")
+    return 0
+
+
+def _parse_pair_args(items) -> list[dict]:
+    out = []
+    for raw in items or []:
+        parts = [p.strip() for p in raw.split("|")]
+        if len(parts) < 3 or len(parts) > 4 or not parts[0] or not parts[1]:
+            raise ValueError(f"--pair 需要 SHAFT|HOLE|FIT[|TOL]：{raw!r}")
+        d = {"shaft": parts[0], "hole": parts[1], "fit": parts[2], "label": raw}
+        if len(parts) == 4 and parts[3]:
+            d["tolerance_mm"] = float(parts[3])
+        out.append(d)
+    return out
+
+
+def cmd_assembly_precheck(a) -> int:
+    mods = _premium()
+    if mods is None:
+        return 3
+    licensing, precision_common, _tol, asmp = mods
+    try:
+        licensing.require_authorized("assembly_precheck")
+    except licensing.LicenseError as exc:
+        print(f"未授权：{exc}", file=sys.stderr)
+        return 4
+    try:
+        rules = precision_common.load_rules(a.rules)
+        pairs = []
+        if a.pairs:
+            pairs.extend(asmp.load_pairs(a.pairs, rules))
+        for raw in _parse_pair_args(a.pair):
+            pairs.append(asmp._parse_pair(raw, rules, len(pairs) + 1))
+        excl = []
+        for x in a.exclude_clash or []:
+            if "," not in x:
+                raise asmp.AssemblyError(f"--exclude-clash 需要 A,B：{x!r}")
+            p, q = x.split(",", 1)
+            excl.append((p.strip(), q.strip()))
+        rep, md = asmp.precheck(a.files, pairs=pairs, rules=rules,
+                                detect_clashes=not a.no_clash, clash_exclusions=excl)
+    except ValueError as exc:
+        print(f"装配预检参数错误：{exc}", file=sys.stderr)
+        return 2
+    except precision_common.PrecisionError as exc:
+        print(f"装配预检失败：{exc}", file=sys.stderr)
+        return 2
+    outdir = Path(a.outdir).expanduser() if a.outdir else Path.cwd()
+    stem = a.stem or "assembly_precheck"
+    paths = precision_common.write_outputs(rep, md, outdir, stem=stem,
+                                           protected=list(a.files) + ([a.pairs] if a.pairs else []))
+    print(f"装配预检完成：{len(rep.get('parts', []))} 个零件，{len(rep.get('items', []))} 个检查项")
+    print(f"规则表：{rep['rules']['version']}（{rep['rules']['calibration']['label']}）")
+    for it in rep.get("items", []):
+        title = it.get("pair") or " x ".join(it.get("parts", []))
+        extra = ""
+        if it.get("measured_min_clearance_mm") is not None:
+            extra = f" 最小间隙 {it['measured_min_clearance_mm']:+.3f} mm 置信度 {it.get('confidence')}"
+        print(f"  - [{it['severity']}] {title}: {it['risk']}{extra}")
+        adj = it.get("adjustment") or {}
+        for s in (adj.get("steps") or [])[:1]:
+            print(f"      → {s}")
+    for w in rep.get("warnings", []):
+        print(f"  ⚠ {w}")
+    print(f"报告：{paths['report']}")
+    print(f"说明：{paths['markdown']}")
+    return 0
+
+
+def cmd_premium_status(a) -> int:
+    mods = _premium()
+    if mods is None:
+        return 3
+    licensing = mods[0]
+    st = licensing.current_license()
+    print(f"本机机器码：{st.machine_code}")
+    print(f"授权状态  ：{'已激活' if st.authorized else '未激活（免费模式）'}")
+    if st.authorized:
+        print(f"授权文件  ：{st.file}")
+        print(f"序列号    ：{st.serial or '—'}    版本：{st.edition or '—'}    到期：{st.expires_at or '永不过期'}")
+    else:
+        print(f"原因      ：{st.detail or st.reason}")
+    print("付费模块  ：")
+    for key, label in licensing.PAID_MODULES.items():
+        if key in licensing.ACTIVE_MODULES:
+            on = st.authorized and key in st.modules
+            print(f"  [{'已授权' if on else '锁定  '}] {key}  {label}")
+        else:
+            print(f"  [未实现] {key}  {label}")
+    if not st.authorized:
+        print("激活方式：python cli.py premium-activate --code <授权码>")
+        print("（把上面的机器码发给发行方换取绑定本机的授权码；免费核心功能不受影响）")
+    return 0
+
+
+def cmd_premium_activate(a) -> int:
+    mods = _premium()
+    if mods is None:
+        return 3
+    licensing = mods[0]
+    code = a.code
+    if getattr(a, "code_file", None):
+        try:
+            code = Path(a.code_file).expanduser().read_text(encoding="utf-8")
+        except OSError as exc:
+            print(f"读不到授权码文件：{exc}", file=sys.stderr)
+            return 2
+    if not code or not code.strip():
+        print("没有授权码：用 --code 或 --code-file 提供", file=sys.stderr)
+        return 2
+    try:
+        st = licensing.install_license(code)
+    except licensing.LicenseError as exc:
+        print(f"激活失败：{exc}", file=sys.stderr)
+        print(f"本机机器码：{licensing.machine_code()}", file=sys.stderr)
+        return 4
+    print(f"激活成功：{', '.join(st.modules)}")
+    print(f"本机机器码：{st.machine_code}    到期：{st.expires_at or '永不过期'}")
+    print(f"授权文件：{st.file}")
+    return 0
+
+
+def cmd_premium_deactivate(a) -> int:
+    mods = _premium()
+    if mods is None:
+        return 3
+    licensing = mods[0]
+    p = licensing._license_file_path()
+    if not p.exists():
+        print("当前没有本机授权文件，无需停用。")
+        return 0
+    try:
+        remove = getattr(licensing, "remove_license", None)
+        if callable(remove):
+            remove()
+        else:  # 兼容旧接口
+            p.unlink()
+    except OSError as exc:
+        print(f"停用失败：{exc}", file=sys.stderr)
+        return 2
+    print("已移除本机授权文件，回到免费模式（免费核心功能不受影响）。")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     # Windows 控制台默认 cp936，遇到 mm³/s、⚠ 这类字符会直接 UnicodeEncodeError 崩掉。
     # 改为 UTF-8 + replace，宁可显示成 ? 也不要让整条命令挂掉。
@@ -379,7 +574,7 @@ def main(argv: list[str] | None = None) -> int:
 
     def add_opt_args(p):
         p.add_argument("-m", "--mode", default="balanced",
-                       choices=("strength", "quality", "balanced",
+                       choices=("strength", "quality", "balanced", "quick",
                                 "speed", "draft", "fine", "ultrafine"))
         p.add_argument("-o", "--out", default=None, help="输出 3mf 路径")
         p.add_argument("--printer", default=None, help="覆盖机型 key，如 X1C/P1S/A1mini")
@@ -439,6 +634,44 @@ def main(argv: list[str] | None = None) -> int:
     p6.add_argument("--studio", default=None, help="bambu-studio.exe 路径（默认自动找）")
     p6.add_argument("--outdir", default=None, help="切片临时目录（默认用系统临时目录）")
     p6.set_defaults(func=cmd_verify)
+
+    # ---- 可选付费几何模块（独立目录 premium/；免费核心不导入、不依赖它）
+    p7 = sub.add_parser("tolcomp", help="[付费] 智能公差补偿：孔放大/轴缩小，输出副本 3mf + JSON 报告 + 说明")
+    p7.add_argument("file")
+    p7.add_argument("--fit", choices=("tight", "transition", "loose"), default="transition",
+                    help="配合预设：tight 紧配 / transition 过渡 / loose 松配")
+    p7.add_argument("--intent", action="append", default=[], metavar="OBJECT_ID=KIND",
+                    help="按对象指定用途（hole/shaft/pin/snap/bearing_seat/thread_hole/thread_shaft，或 pin_hole）")
+    p7.add_argument("-o", "--out", default=None, help="输出 3mf 路径（默认源文件旁 <名>_tolcomp_<时间戳>.3mf；绝不覆盖源文件）")
+    p7.add_argument("--report-dir", default=None, help="报告目录（默认输出 3mf 所在目录）")
+    p7.add_argument("--stem", default=None, help="报告文件名前缀（默认与输出 3mf 同名）")
+    p7.add_argument("--rules", default=None, help="规则表路径（默认包内 precision_rules.json）")
+    p7.set_defaults(func=cmd_tolcomp)
+
+    p8 = sub.add_parser("assembly-precheck", help="[付费] 装配干涉预检测：批量导入零件，检查间隙/公差链/网格干涉")
+    p8.add_argument("files", nargs="+", help="零件 3mf 文件（每个文件一个零件，文件名 stem 作为零件名）")
+    p8.add_argument("--pairs", default=None, help="配合关系 JSON（含 shaft/hole/fit/tolerance_mm 等）")
+    p8.add_argument("--pair", action="append", default=[], metavar="SHAFT|HOLE|FIT|TOL",
+                    help="也可命令行直接给配合对，如 pin_a|hole_plate|transition|0.10（TOL 可省）")
+    p8.add_argument("--exclude-clash", action="append", default=[], metavar="A,B",
+                    help="网格干涉检测排除的零件对（有意过盈/嵌入时）")
+    p8.add_argument("--no-clash", action="store_true", help="只做尺寸/公差链检查，不跑网格干涉")
+    p8.add_argument("--outdir", default=None, help="报告目录（默认当前目录）")
+    p8.add_argument("--stem", default=None, help="报告文件名前缀（默认 assembly_precheck）")
+    p8.add_argument("--rules", default=None, help="规则表路径（默认包内 precision_rules.json）")
+    p8.set_defaults(func=cmd_assembly_precheck)
+
+    # ---- 授权（一机一码；免费核心不依赖）
+    p9 = sub.add_parser("premium-status", help="查看本机机器码与付费几何模块授权状态")
+    p9.set_defaults(func=cmd_premium_status)
+
+    p10 = sub.add_parser("premium-activate", help="用一机一码授权码激活付费几何模块")
+    p10.add_argument("--code", default=None, help="授权码（BST1.... 一长串）")
+    p10.add_argument("--code-file", default=None, help="从文本文件读取授权码")
+    p10.set_defaults(func=cmd_premium_activate)
+
+    p11 = sub.add_parser("premium-deactivate", help="移除本机授权，回到免费模式")
+    p11.set_defaults(func=cmd_premium_deactivate)
 
     a = ap.parse_args(argv)
     # batch 的 add_opt_args 也塞了 file，这里删掉免得混淆

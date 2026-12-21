@@ -102,7 +102,7 @@ class VerifyPanelMixin:
         for note in getattr(res, "notes", []) or []:
             self._log(f"· 切片兼容处理：{note}")
         for warn in getattr(res, "warnings", []) or []:
-            self._log(f"⚠ {warn}", "err")
+            self._log(f"注意｜{warn}", "err")
             self.lbl_slice.setText(str(warn))
         probe = getattr(res, "probe", None)
         if probe is None:
@@ -119,7 +119,7 @@ class VerifyPanelMixin:
 
         bad = 0
         for key, want, got, same in getattr(res, "rows", []) or []:
-            item = QTreeWidgetItem([key, want, got, "✅ 生效" if same else "⚠ 没生效"])
+            item = QTreeWidgetItem([key, want, got, "生效" if same else "注意｜没生效"])
             if not same:
                 bad += 1
                 set_row_tone(item, "err")
@@ -133,7 +133,7 @@ class VerifyPanelMixin:
         self.lbl_slice.setText(head_txt + ("（全部一致）" if bad == 0 else "（有项没生效，见标红）"))
         self._log(head_txt)
         if bad:
-            self._log(f"⚠ 有 {bad} 项在 gcode 里和表格不一致：可能是机型上限、体积流量或层高范围把它夹掉了。", "err")
+            self._log(f"注意｜有 {bad} 项在 gcode 里和表格不一致：可能是机型上限、体积流量或层高范围把它夹掉了。", "err")
 
         # 全量逐键核对：写进去的每一项，切片器是不是真的用了这个值
         all_rows = getattr(res, "all_rows", []) or []
@@ -147,9 +147,9 @@ class VerifyPanelMixin:
         over = 0
         for key, want, got, verdict in all_rows:
             if verdict == "ok":
-                text, colour = "✅ 生效", None
+                text, colour = "生效", None
             elif verdict == "overridden":
-                text, colour = "⚠ 被切片器改成别的值", "err"
+                text, colour = "注意｜被切片器改成别的值", "err"
                 over += 1
             else:
                 text, colour = ("· 切片器内部开关（不进 gcode，正常）"
@@ -170,7 +170,7 @@ class VerifyPanelMixin:
             self.lbl_slice.setText(head_txt + " ｜ 写入的每一项都进了 gcode")
         over_keys = [row[0] for row in all_rows if row[3] == "overridden"]
         if over_keys:
-            self._log("⚠ 这些键切片器没采用文件里的值：" + "、".join(over_keys[:12]), "err")
+            self._log("注意｜这些键切片器没采用文件里的值：" + "、".join(over_keys[:12]), "err")
 
     def _compat_rows(self, settings: dict) -> list:
         """本机 Studio 认不认识这份文件：版本 / 板子 / 机型，三个最容易导致「导入不对」的点。"""
@@ -179,14 +179,14 @@ class VerifyPanelMixin:
             env = self._studio_env()
             rep = studio_env.compat_report(settings, env, chosen_plate=self._current_bed())
         except Exception as exc:
-            self._log(f"⚠ 本机 Studio 兼容性检查失败：{exc}", "warn")
+            self._log(f"注意｜本机 Studio 兼容性检查失败：{exc}", "warn")
             return rows
         if not rep.get("studio_found"):
             self._log("本机没找到 Bambu Studio，跳过兼容性检查（不影响文件本身）。")
             return rows
 
         def add(name: str, value: str, good: bool) -> None:
-            item = QTreeWidgetItem([name, value, "—", "✅ 认识" if good else "⚠ 可能会被改回默认"])
+            item = QTreeWidgetItem([name, value, "—", "认识" if good else "注意｜可能会被改回默认"])
             if not good:
                 set_row_tone(item, "err")
             rows.append(item)
@@ -199,7 +199,7 @@ class VerifyPanelMixin:
         if rep.get("machine"):
             add("机型", str(rep["machine"]), bool(rep.get("machine_ok")))
         for warn in rep.get("warnings") or []:
-            self._log(f"⚠ Studio 兼容性：{warn}", "warn")
+            self._log(f"注意｜Studio 兼容性：{warn}", "warn")
         return rows
 
     def _render_verify(self, path, expected: dict, problems: list[str]) -> None:
@@ -218,7 +218,7 @@ class VerifyPanelMixin:
             got = back.settings
         except Exception as exc:                     # 读不回来就说清楚，别假装核对过
             self.lbl_verify.setText(f"核对失败：新文件读不回来（{exc}）")
-            self._log(f"⚠ 核对失败：{exc}", "err")
+            self._log(f"注意｜核对失败：{exc}", "err")
             return
 
         ok = bad = 0
@@ -231,7 +231,7 @@ class VerifyPanelMixin:
             else:
                 bad += 1
             item = QTreeWidgetItem([key, str(want), str(have) if key in got else "（文件里没有这个键）",
-                                    "✅ 已写入" if same else "⚠ 不一致"])
+                                    "已写入" if same else "注意｜不一致"])
             if not same:
                 set_row_tone(item, "err")
             self._append_verification_row(item)

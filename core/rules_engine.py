@@ -1002,6 +1002,10 @@ class RulesEngine:
         # 填充与顶面层由切片器自己按模式强制（schema 下限也不允许写 0），
         # 所以这里只配套两件必须由我们写的事：单壁墙 + 关支撑。
         if special.truthy(values.get("spiral_mode")):
+            # 区分「用户本次显式选择」和「工程文件里原本就开着」：旧版本曾被
+            # 几何规则自动写入过 spiral_mode，老文件要提示用户怎么关掉，而不能
+            # 冒充是用户自己选的。
+            _spiral_explicit = "spiral_mode" in planned_missing
             sp_ops = {"wall_loops": {"set": 1}}
             if _support_mode != "off" and (_support_in_project or _support_before
                                            or support_model._truthy(values.get("enable_support"))):
@@ -1013,9 +1017,16 @@ class RulesEngine:
             if need:
                 self._apply_ops(values, reasons, need, "螺旋（花瓶）模式的配套项",
                                 warnings, allow_preserve=False, respect_locked=False)
-                msg = ("你选了螺旋（花瓶）模式：这个模式只能单壁、无填充、无顶面、不能加支撑，"
-                       "已自动配套「墙层数 1 + 关支撑」；填充/顶面层由切片器按该模式强制，"
-                       "不配套会直接切不了片。")
+                if _spiral_explicit:
+                    msg = ("你选了螺旋（花瓶）模式：这个模式只能单壁、无填充、无顶面、不能加支撑，"
+                           "已自动配套「墙层数 1 + 关支撑」；填充/顶面层由切片器按该模式强制，"
+                           "不配套会直接切不了片。")
+                else:
+                    msg = ("这个工程文件原本就启用了螺旋（花瓶）模式（不是本次自动开启的）："
+                           "螺旋模式只能单壁、无填充、无顶面、不能加支撑，因此仍按原值保留并配套"
+                           "「墙层数 1 + 关支撑」，不配套会直接切不了片。"
+                           "如果这不是你要的效果（模型被切成空壳/缺件），"
+                           "请到「特殊模式」里把螺旋模式改为关闭，再重新计算。")
                 warnings.append(msg)
                 notes.append(msg)
 

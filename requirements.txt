@@ -1,5 +1,5 @@
 PySide6>=6.5,<7
 # 打包用（运行程序本身不需要）
 pyinstaller>=6.0
-# 仅生成图标用（可选）
+# 仅生成图标用（可选）；购买窗口显示微信二维码也需要（qrcode 见 requirements-payment.txt）
 Pillow>=9.0

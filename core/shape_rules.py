@@ -90,8 +90,8 @@ def classify(obj: model_analysis.ObjectProfile) -> tuple[str, list[str]]:
         return "long_bar", why
 
     # 5) 花瓶 / 开口容器
-    if obj.top_cap_ratio < 0.15 and obj.fill_ratio < 0.5 and obj.size_z > 40:
-        why.append(f"顶面封闭度仅 {obj.top_cap_ratio:.2f}（开口）")
+    if obj.is_open_container and obj.size_z > 40:
+        why.append(f"顶面封闭度仅 {obj.top_cap_ratio:.2f}、顶部张开度 {obj.top_span_ratio:.2f}（敞口）")
         return "vase", why
 
     # 6) 细高件

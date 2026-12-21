@@ -29,7 +29,9 @@ class LogDrawer(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("logDrawer")
-        self._entries: list[tuple[str, str, str]] = []
+        # (时间, 文本, 级别, 归属)；归属 "run" 表示这条属于某一轮「本次优化」的诊断。
+        self._entries: list[tuple[str, str, str, str]] = []
+        self._tag_run = False
         self.warning_count = self.error_count = 0
         outer = QVBoxLayout(self)
         outer.setContentsMargins(8, 4, 8, 4)
@@ -89,7 +91,8 @@ class LogDrawer(QFrame):
             self.log_view.ensureCursorVisible()
 
     def append(self, text: str, level: str = "info") -> None:
-        entry = (datetime.now().strftime("%H:%M:%S"), str(text), level)
+        entry = (datetime.now().strftime("%H:%M:%S"), str(text), level,
+                 "run" if self._tag_run else "")
         self._entries.append(entry)
         self.warning_count += int(level == "warn")
         self.error_count += int(level == "err")
@@ -102,9 +105,41 @@ class LogDrawer(QFrame):
         if level in ("warn", "err"):
             self.counts_changed.emit(self.warning_count, self.error_count)
 
+    def begin_run(self) -> None:
+        """开始一轮「本次优化」的诊断：先撤掉上一轮的同类条目。
+
+        重复点「重新计算」或在界面里来回切换选项都会静默重跑优化；
+        每轮的警告 / 提示只替换自己上一轮的那一段，不往里追加，
+        加载、规则库重载、保存回执这些不属于某一轮的日志保持原样。
+        """
+        if any(entry[3] == "run" for entry in self._entries):
+            self._entries = [entry for entry in self._entries if entry[3] != "run"]
+            self._recount()
+            self._rebuild_view()
+        self._tag_run = True
+
+    def end_run(self) -> None:
+        self._tag_run = False
+
+    def _recount(self) -> None:
+        warnings = sum(1 for entry in self._entries if entry[2] == "warn")
+        errors = sum(1 for entry in self._entries if entry[2] == "err")
+        changed = (warnings, errors) != (self.warning_count, self.error_count)
+        self.warning_count, self.error_count = warnings, errors
+        self._refresh_header()
+        if changed:
+            self.counts_changed.emit(warnings, errors)
+
+    def _rebuild_view(self) -> None:
+        self.log_view.clear()
+        cursor = QTextCursor(self.log_view.document())
+        palette = style.tokens()
+        for entry in self._entries:
+            self._insert_entry(cursor, entry, palette)
+
     @staticmethod
     def _insert_entry(cursor, entry, tokens) -> None:
-        time, text, level = entry
+        time, text, level = entry[0], entry[1], entry[2]
         stamp = QTextCharFormat()
         stamp.setForeground(QColor(tokens["text_secondary"]))
         content = QTextCharFormat()
@@ -120,11 +155,7 @@ class LogDrawer(QFrame):
         scroll = self.log_view.verticalScrollBar()
         location = scroll.value()
         at_end = location == scroll.maximum()
-        self.log_view.clear()
-        cursor = QTextCursor(self.log_view.document())
-        palette = style.tokens()
-        for entry in self._entries:
-            self._insert_entry(cursor, entry, palette)
+        self._rebuild_view()
         scroll.setValue(scroll.maximum() if at_end else location)
         self._refresh_preview()
 
@@ -139,9 +170,20 @@ class LogDrawer(QFrame):
         self.counts_changed.emit(0, 0)
 
     def _refresh_header(self) -> None:
-        self.warning_badge.setText(f"⚠ 警告 {self.warning_count}")
-        self.error_badge.setText(f"× 错误 {self.error_count}")
+        self.warning_badge.setText(f"警告 {self.warning_count}")
+        self.error_badge.setText(f"错误 {self.error_count}")
+        self._mark_zero(self.error_badge, self.error_count)
+        self._mark_zero(self.warning_badge, self.warning_count)
         self._refresh_preview()
+
+    @staticmethod
+    def _mark_zero(badge: QLabel, count: int) -> None:
+        """计数为 0 的徽标转中性灰，别让一排「0」抢走注意力。"""
+        zero = count == 0
+        if badge.property("zero") != zero:
+            badge.setProperty("zero", zero)
+            badge.style().unpolish(badge)
+            badge.style().polish(badge)
 
     def _refresh_preview(self) -> None:
         latest = self._entries[-1][1] if self._entries else ""

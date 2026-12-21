@@ -259,7 +259,7 @@ class RulesPageMixin:
         self.rp_custom.clear()
         self.rp_custom.addItem("（无自定义耗材）", None)
         for p in self.custom_presets:
-            mark = "" if p.resolvable else "  ⚠"
+            mark = "" if p.resolvable else "  注意"
             self.rp_custom.addItem(f"{p.name}{mark}", p.name)
             self.rp_custom.setItemData(self.rp_custom.count() - 1, p.display_detail,
                                        Qt.ItemDataRole.ToolTipRole)
@@ -283,7 +283,7 @@ class RulesPageMixin:
         self._render_rules_preview()
         if probs:
             for p in probs:
-                self._log("⚠ 规则库自检：" + p, "warn")
+                self._log("注意｜规则库自检：" + p, "warn")
         else:
             self._log("规则库已重新加载，自检通过。", "ok")
         if self.project:

@@ -19,12 +19,18 @@ def _setting(values: dict, key: str) -> str:
 
 class KpiBar(QWidget):
     open_risks = Signal()
+    _PAD_X = 34          # 单元格左右内边距（QSS 为准，这里用于换行测量）
+    _PAD_Y = 24
+    _GAP_Y = 4
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setObjectName("kpiStrip")
+        # QWidget 子类默认不画 QSS 背景，必须显式打开。
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.grid = QGridLayout(self)
         self.grid.setContentsMargins(0, 0, 0, 0)
-        self.grid.setSpacing(6)
+        self.grid.setSpacing(0)
         self.cards = []
         self.titles = []
         self.values = []
@@ -41,8 +47,8 @@ class KpiBar(QWidget):
                 card = QFrame()
                 card.setObjectName("kpiCard")
             layout = QVBoxLayout(card)
-            layout.setContentsMargins(10, 6, 10, 6)
-            layout.setSpacing(2)
+            layout.setContentsMargins(18, 12, 16, 12)
+            layout.setSpacing(self._GAP_Y)
             caption = QLabel(title)
             caption.setObjectName("kpiTitle")
             caption.setWordWrap(True)
@@ -60,26 +66,38 @@ class KpiBar(QWidget):
             self.titles.append(caption)
             self.values.append(value)
         self.summary, self.writes, self.thermal, self.risks = self.values
-        self.summary.setObjectName("kpiSummary")
         self.summary.setAccessibleName("模式与预计时长")
-        self.writes.setObjectName("kpiSummary")
         self.writes.setAccessibleName("写入项数与总改动项数")
+        # 模式卡：主值是档位名，时长变化作为次行（蓝色），其余卡只有一行主值。
+        self.sub = QLabel("")
+        self.sub.setObjectName("kpiSub")
+        self.sub.setContentsMargins(0, 0, 0, 0)
+        self.sub.setTextFormat(Qt.TextFormat.PlainText)
+        self.sub.hide()
+        summary_layout = self.cards[0].layout()
+        summary_layout.insertWidget(2, self.sub, 1)
+        summary_layout.setStretch(1, 0)
         self.set_result(None)
         self.set_risk_counts(0, 0)
         self._reflow(4)
+        self._sync_height()
 
     def set_result(self, result, original_settings: dict | None = None) -> None:
         if result is None:
             self.summary.setText("—")
             self.summary.setToolTip("")
+            self.sub.setText("")
+            self.sub.hide()
             self.writes.setText("—")
             self.writes.setToolTip("")
             self.thermal.setText("—")
             self.thermal.setToolTip("")
         else:
             changed = sum(row.changed for row in result.rows)
-            duration = f"{result.time.delta_pct:+.1f}%" if result.time else "—"
-            self.summary.setText(f"{result.mode_label}\n{duration}")
+            duration = f"{result.time.delta_pct:+.1f}% 打印时长" if result.time else ""
+            self.summary.setText(result.mode_label)
+            self.sub.setText(duration)
+            self.sub.setVisible(bool(duration))
             self.summary.setToolTip(result.time.text if result.time else "")
             written = len(result.write_values)
             self.writes.setText(f"{written}/{changed} 项")
@@ -103,7 +121,8 @@ class KpiBar(QWidget):
                 fan_text = "—" if fan_min == "—" else f"{fan_min}%"
             else:
                 fan_text = f"{fan_min}–{fan_max}%"
-            self.thermal.setText(f"{bed_text}\n{fan_text}")
+            # 「45 °C · 100%」放在一行：窄窗口 + 放大字号时，两行会被卡片高度切掉。
+            self.thermal.setText(f"{bed_text} · {fan_text}")
             self.thermal.setToolTip(
                 f"{thermal.plate_label(plate)}：{bed_text}{bed_note}\n风扇下限–上限：{fan_text}"
             )
@@ -120,12 +139,65 @@ class KpiBar(QWidget):
             self.risks.style().unpolish(self.risks)
             self.risks.style().polish(self.risks)
 
+    def _value_lines(self, label: QLabel, width: int) -> int:
+        """换行后的实际行数：字号放大后「45 °C / 100%」会折成两行，卡片必须跟着长高。"""
+        metrics = label.fontMetrics()
+        available = max(40, width - self._PAD_X)
+        total = 0
+        for line in (label.text() or "—").split(chr(10)):
+            rect = metrics.boundingRect(0, 0, available, 10_000,
+                                        int(Qt.TextFlag.TextWordWrap), line)
+            total += max(1, round(rect.height() / max(1, metrics.lineSpacing())))
+        return total
+
+    def _sync_height(self) -> None:
+        """按当前字体与列宽把卡片最小高度算实，避免放大后第二行被切掉。"""
+        columns = self._columns or 4
+        width = self.width() or 600
+        cell = max(40, (width - (columns - 1) * self.grid.spacing()) // columns)
+        tallest = 0
+        for index, (title, value) in enumerate(zip(self.titles, self.values)):
+            title_h = title.fontMetrics().boundingRect(
+                0, 0, max(40, cell - self._PAD_X), 10_000,
+                int(Qt.TextFlag.TextWordWrap), title.text()).height()
+            value_h = self._value_lines(value, cell) * value.fontMetrics().lineSpacing()
+            if index == 0 and not self.sub.isHidden():
+                value_h += self._GAP_Y + self.sub.fontMetrics().lineSpacing()
+            tallest = max(tallest, self._PAD_Y + title_h + self._GAP_Y + value_h)
+        # 折成两行两列时，整个条带要装下两行卡片——只按一行算会把第一行切掉。
+        rows = max(1, -(-len(self.cards) // columns))
+        needed = rows * tallest + (rows - 1) * self.grid.spacing()
+        if self.minimumHeight() != needed:
+            self.setMinimumHeight(needed)
+
+    def _cell_need(self) -> int:
+        """一格装得下标题与数值所需的最小宽度（含内边距与余量）。
+
+        数值按空格 / 「·」切成不可断词块：`45 °C · 100%` 允许在空格处折行，
+        但 `23/201` 这种数字串不能被折开，所以按最宽词块算而不是整行算。
+        """
+        need = 0
+        for title, value in zip(self.titles, self.values):
+            widest = title.fontMetrics().horizontalAdvance(title.text())
+            metrics = value.fontMetrics()
+            for line in (value.text() or "—").split(chr(10)):
+                for token in line.replace("·", " · ").split():
+                    widest = max(widest, metrics.horizontalAdvance(token))
+            need = max(need, widest)
+        return need + self._PAD_X + 6
+
     def resizeEvent(self, event) -> None:       # noqa: N802 - Qt API
         super().resizeEvent(event)
-        minimum_cards = sum(label.fontMetrics().horizontalAdvance(label.text()) + 22
-                            for label in self.titles)
-        fits = self.width() >= minimum_cards + 3 * self.grid.spacing()
-        self._reflow(4 if fits else 2)
+        # 逐级降列：4 → 2 → 1。只按标题宽度判断会让「23/201 项」在数字中间折行。
+        need = self._cell_need()
+        width = self.width()
+        columns = 1
+        for candidate in (4, 2):
+            if width >= candidate * need + (candidate - 1) * self.grid.spacing():
+                columns = candidate
+                break
+        self._reflow(columns)
+        self._sync_height()
 
     def _reflow(self, columns: int) -> None:
         if self._columns == columns:
@@ -138,3 +210,16 @@ class KpiBar(QWidget):
             self.grid.setColumnStretch(column, stretch)
         for i, card in enumerate(self.cards):
             self.grid.addWidget(card, i // columns, i % columns)
+            self._mark_cell(card, first=i % columns == 0, second_row=i >= columns)
+
+    @staticmethod
+    def _mark_cell(card: QWidget, *, first: bool, second_row: bool) -> None:
+        """标记首列/次行，让 QSS 只在网格内部画分隔线。"""
+        changed = False
+        for name, value in (("firstCol", first), ("secondRow", second_row)):
+            if card.property(name) != value:
+                card.setProperty(name, value)
+                changed = True
+        if changed:
+            card.style().unpolish(card)
+            card.style().polish(card)

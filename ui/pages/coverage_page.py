@@ -7,7 +7,7 @@ from html import escape as html_escape
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
-                               QPushButton, QSplitter, QTextBrowser, QTreeWidget,
+                               QPushButton, QSizePolicy, QSplitter, QTextBrowser, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from core import coverage, schema, scope
@@ -40,7 +40,7 @@ class CoveragePageMixin:
 
         head = QHBoxLayout()
         self.lbl_cov_top = QLabel()
-        self.lbl_cov_top.setObjectName("pill")
+        self.lbl_cov_top.setObjectName("summaryLine")
         self.lbl_cov_top.setWordWrap(True)
         btn_audit = QPushButton("扫描当前工程统计覆盖")
         btn_audit.clicked.connect(self.on_audit_current)
@@ -72,6 +72,10 @@ class CoveragePageMixin:
         self.cov_note = QTextBrowser()
         self.cov_note.setObjectName("coverageNote")
         self.cov_note.setOpenExternalLinks(False)
+        # 长参数名会把浏览器撑得比卡片还宽 → 文字直接画到卡片外面。让它随分裂器收缩。
+        self.cov_note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        self.cov_note.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.cov_note.document().setDocumentMargin(0)
         split.addWidget(_coverage_card("保留原值的参数及原因", self.cov_note))
 
         split.setStretchFactor(0, 3)
@@ -82,7 +86,7 @@ class CoveragePageMixin:
 
     def _render_coverage(self, project_keys: set[str] | None = None) -> None:
         policy = scope.ScopePolicy.from_rules(self.engine.rules)
-        warning = QColor(style.tokens()["warn"])
+        warning = QColor(style.tokens(getattr(self, "_ui_theme", "light"))["warn"])
         n_process = sum(1 for k in schema.PARAMS if policy.allows(k))
         self.lbl_cov_top.setText(
             f"共 {len(schema.PARAMS)} 个参数 · {len(schema.GROUPS)} 个分组 · "
@@ -123,7 +127,7 @@ class CoveragePageMixin:
         self._render_coverage_note()
 
     def _refresh_coverage_theme(self) -> None:
-        warning = QColor(style.tokens()["warn"])
+        warning = QColor(style.tokens(getattr(self, "_ui_theme", "light"))["warn"])
         for group in range(self.cov_tree.topLevelItemCount()):
             parent = self.cov_tree.topLevelItem(group)
             for row in range(parent.childCount()):
@@ -134,7 +138,7 @@ class CoveragePageMixin:
         self._render_coverage_note()
 
     def _render_coverage_note(self) -> None:
-        colors = style.tokens()
+        colors = style.tokens(getattr(self, "_ui_theme", "light"))
         policy = scope.ScopePolicy.from_rules(self.engine.rules)
         html = [f"<style>body{{color:{colors['text']}}}"
                 "h3{margin:12px 0 4px}"
@@ -151,7 +155,7 @@ class CoveragePageMixin:
             html.append(f"<h3>{html_escape(name)}（{len(keys)} 类）</h3>")
             html.append(f"<p><b>原因</b>：{html_escape(why)}</p>")
             html.append(f"<p><b>做法</b>：{html_escape(note)}</p>")
-            sample = "、".join(html_escape(k) for k in keys[:14])
+            sample = "、\u200b".join(html_escape(k) for k in keys[:14])
             more = "…" if len(keys) > 14 else ""
             html.append(f"<ul><li><code>{sample}</code>{more}</li></ul>")
         html.append("<p><b>第三类：表内已声明、默认不动，由你按需手动开</b>"

@@ -20,6 +20,7 @@
     strength   强度优先
     quality    表面质量优先
     balanced   均衡模式
+    quick      又快又好（外壁顶面保表面、内壁填充空驶全速；v1.4 新增）
     draft      快速草稿
     fine       精细
     ultrafine  超精细
@@ -34,6 +35,9 @@ from __future__ import annotations
 #: 模式 → 族。同族的模式在支撑策略、几何层上共享同一套取舍。
 MODE_FAMILY: dict[str, str] = {
     "balanced": "balanced",
+    # 又快又好自成一族：既不吃质量族的「全项减速」，也不吃草稿族的「丢墙丢密度」，
+    # 只跑它自己那套「看得见的慢一点、看不见的快很多」。
+    "quick": "quick",
     "strength": "strength",
     "quality": "quality",
     "draft": "draft",
@@ -55,7 +59,7 @@ MODE_GROUP_MEMBERS: dict[str, tuple[str, ...]] = {
 
 #: 界面上的显示顺序（规则库里 modes 节点的书写顺序不决定这个）。
 MODE_UI_ORDER: tuple[str, ...] = (
-    "strength", "quality", "balanced", "speed", "draft", "fine", "ultrafine",
+    "strength", "quality", "balanced", "quick", "speed", "draft", "fine", "ultrafine",
 )
 
 #: 界面提示文案（规则库 modes.*.desc 优先，这里是兜底）。
@@ -63,6 +67,7 @@ MODE_HINT: dict[str, str] = {
     "strength": "加厚墙体 / 提高填充密度与重叠 / 降低外壁速度，换力学强度，允许更慢。",
     "quality": "更小层高 / 降外壁速度 / 精细加速度与 Z 对齐，压振纹与层纹，外观优先。",
     "balanced": "强度与外观折中，填充与速度只做小幅调整，打印时长基本不变。",
+    "quick": "外壁/顶面小幅减速并压低加速度保表面，内壁/填充/空驶提速、填充换高速网格，时长基本不变。",
     "draft": "层高放大到 0.24 mm、内壁与填充提速、支撑判定放宽到 35°，只求快出件。",
     "speed": "层高再放大一档、墙数 2、填充减到 60%、改 grid、各项速度 +15%~35%，只换速度不管表面。",
     "fine": "层高压到 0.12 mm、内壁与填充提速、悬垂降速、支撑判定收紧到 20°。",
@@ -72,6 +77,7 @@ MODE_HINT: dict[str, str] = {
 #: 形状原型档的兜底：某个模式在 shape_profiles 里没有专属节点时用哪一档。
 #: 精细/超精细继承质量档（都在意外观）；快速草稿继承均衡档（不折腾强度）。
 MODE_BASE_FALLBACK: dict[str, str] = {
+    "quick": "balanced",
     "draft": "balanced",
     "speed": "balanced",
     "fine": "quality",

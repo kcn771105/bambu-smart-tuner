@@ -22,6 +22,7 @@ rules/BambuRules.json，方便用户直接改（应用优先读 exe 同级那份
 """
 
 from pathlib import Path
+import os
 
 import PyInstaller.__main__  # noqa: F401  （仅用于类型提示，实际由命令行调用）
 from PyInstaller.utils.hooks import collect_submodules
@@ -29,6 +30,10 @@ from PyInstaller.utils.hooks import collect_submodules
 ROOT = Path(SPECPATH).resolve()          # noqa: F821  PyInstaller 注入
 ASSETS = ROOT / "assets"
 RULES = ROOT / "rules"
+EDITION = os.environ.get("BST_EDITION", "free").strip().lower()
+if EDITION not in ("free", "paid"):
+    raise ValueError(f"BST_EDITION 只能是 free 或 paid，收到 {EDITION!r}")
+PAID = EDITION == "paid"
 
 datas = [
     (str(RULES / "BambuRules.json"), "rules"),
@@ -42,6 +47,16 @@ datas = [
 if (ASSETS / "app.ico").exists():
     datas.append((str(ASSETS / "app.ico"), "assets"))
 
+# 付费可选精度包：规则表与授权公钥通过 __file__ 的父目录加载，
+# 必须放进冻结后的 _internal/premium/ 才能被 premium.* 找到。
+PREMIUM = ROOT / "premium"
+if PAID:
+    paid_data = ["precision_rules.json", "license_public_key.json", "thermal_rules.json"]
+    missing = [name for name in paid_data if not (PREMIUM / name).is_file()]
+    if missing:
+        raise FileNotFoundError(f"付费版缺少资源：{', '.join(missing)}")
+    datas.extend((str(PREMIUM / name), "premium") for name in paid_data)
+
 # 排除用不到的大模块，明显减小体积
 excludes = [
     "tkinter", "unittest", "pydoc", "doctest", "xmlrpc",
@@ -54,15 +69,25 @@ excludes = [
     "PySide6.QtSql", "PySide6.QtTest", "PySide6.QtDesigner", "PySide6.QtHelp",
     "PySide6.QtPdf", "PySide6.QtPdfWidgets", "PySide6.QtSpatialAudio", "PySide6.QtTextToSpeech",
     "PySide6.QtWebSockets", "PySide6.QtWebChannel", "PySide6.QtRemoteObjects",
-    "PyQt5", "PyQt6", "numpy", "pandas", "matplotlib", "PIL",
+    "PyQt5", "PyQt6", "numpy", "pandas", "matplotlib",
 ]
+PRIVATE_UI = {"ui.pages.premium_page", "ui.widgets.payment_dialog", "ui.widgets.premium_result_summary"}
+ui_hidden = collect_submodules("ui")
+if not PAID:
+    excludes.extend(["premium", "premium.*", *PRIVATE_UI, "qrcode", "PIL"])
+    ui_hidden = [name for name in ui_hidden if name not in PRIVATE_UI]
+hiddenimports = collect_submodules("core") + ui_hidden
+if PAID:
+    # 购买窗口的二维码按需导入 qrcode / PIL，付费包必须显式收齐。
+    hiddenimports += collect_submodules("premium") + collect_submodules("qrcode")
+APP_DIR_NAME = "BambuSmartTuner-Paid" if PAID else "BambuSmartTuner"
 
 a = Analysis(
     ["app.py"],
     pathex=[str(ROOT)],
     binaries=[],
     datas=datas,
-    hiddenimports=collect_submodules("core") + collect_submodules("ui"),
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -99,5 +124,5 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="BambuSmartTuner",
+    name=APP_DIR_NAME,
 )
