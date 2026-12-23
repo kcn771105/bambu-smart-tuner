@@ -228,3 +228,8 @@ def read(project: ThreeMfProject) -> HardwareInfo:
     if not any([hw.nozzle_diameter, hw.max_speed, hw.max_accel, hw.filament_type, bed.known]):
         hw.from_project = False
     return hw
+
+
+def settings_nozzle_diameter(settings: dict | None) -> float | None:
+    """从 3MF 设置表里取喷嘴直径；规则引擎缺硬件信息时用它做缩放基准。"""
+    return _first_num((settings or {}).get("nozzle_diameter"))

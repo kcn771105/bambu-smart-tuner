@@ -46,7 +46,23 @@ MACHINE_STRUCTURAL = {
     "printable_area", "printable_height", "wrapping_exclude_area",
     "nozzle_diameter", "nozzle_volume", "default_print_profile",
     "default_filament_profile", "inherits_group", "printer_technology",
+    "printer_structure", "printer_notes",
+    "printer_extruder_id", "printer_extruder_variant",
+    "print_extruder_id", "print_extruder_variant",
+    "filament_extruder_id", "filament_extruder_variant",
+    "extruder_type", "extruder_variant",
 }
+
+#: 工程身份 / 元数据键：SCOPE 没登记时也不能当成工艺键声明，
+#: 否则 Studio 打开会把「这份工程来自哪个预设 / 哪条耗材」重新解析一遍。
+_META_KEYS = frozenset({
+    "from", "name", "version", "inherits", "different_settings_to_system",
+    "print_settings_id", "filament_settings_id", "filament_ids",
+    "filament_vendor", "filament_self_index", "filament_nozzle_map",
+    "default_nozzle_volume_type", "default_filament_colour",
+    "default_wipe_tower_pos", "filename_format",
+    "print_compatible_printers", "upward_compatible_machine",
+})
 
 _CACHE: dict[str, dict | None] = {}
 
@@ -161,6 +177,9 @@ def _scope_of(key: str) -> str:
     sc = SCOPE.get(key)
     if sc:
         return sc
+    # SCOPE 没登记的身份 / 元数据键：归 meta，三个槽都不写。
+    if key in _META_KEYS:
+        return "meta"
     # SCOPE 没登记：机器页的键必须归机器槽，否则会被当成工艺键声明进槽0，
     # Studio 打开后机器页照样按旧机型覆盖回来（「选了机型却不对应」）。
     if key in _MACHINE_KEYS or key in MACHINE_STRUCTURAL:
@@ -242,9 +261,18 @@ def update_settings_array(
     *,
     process_keys: list[str],
     filament_keys: list[str] | None = None,
-    printer_keys: list[str] | None = None,
 ) -> list[str]:
-    """返回新的 different_settings_to_system 三元组（就地不改 settings）。"""
+    """返回新的 different_settings_to_system（就地不改 settings）。
+
+    这个数组不是固定三元组：布局是
+        [工艺, 耗材1, 耗材2, ..., 耗材N, 机器]
+    也就是长度 = 耗材数 + 2。工程里有几卷耗材就有几个耗材槽，
+    最后一个槽才是机器槽。原工程有 4 个槽（2 卷耗材）时若截成 3 个，
+    机器槽就会消失，工艺/耗材/机器三类声明全部错位。
+
+    本函数只更新工艺槽（0）和第一卷耗材槽（1），其余槽原样保留；
+    尤其不写机器槽——机器页保持原来的预设与起始 G-code，绝不改动。
+    """
     cur = settings.get("different_settings_to_system") or ["", "", ""]
     if isinstance(cur, str):
         # 工程里这个键是以「JSON 文本」形态存的（'["", "...", ""]'），先还原成列表
@@ -256,9 +284,11 @@ def update_settings_array(
                 cur = [cur, "", ""]
         else:
             cur = [cur, "", ""]
-    cur = list(cur) + ["", "", ""]
-    out = [cur[0], cur[1], cur[2]]
-    for idx, extra in ((0, process_keys), (1, filament_keys), (2, printer_keys)):
+    out = list(cur)
+    if len(out) < 3:
+        out.extend([""] * (3 - len(out)))
+    # 只合并工艺槽和第一卷耗材槽；第二个耗材槽以后的每个槽（含末尾机器槽）逐项保留。
+    for idx, extra in ((0, process_keys), (1, filament_keys)):
         names = [x for x in str(out[idx] or "").split(";") if x]
         if extra:
             names.extend(extra)
@@ -308,26 +338,24 @@ def apply_to_project(project, *, also: list[str] | None = None) -> str:
     align_notes = align_filament_identity(settings, f_name)
     f_keys = sorted(set(buckets["filament"]) | set(_declared(f_name, settings, "filament"))
                     | {k for k in FILAMENT_PIN_KEYS if k in settings})
-    # 机器槽：只有非结构性键进得来（split_by_scope 已过滤）
-    m_name = str(settings.get("printer_settings_id") or "")
-    m_keys = sorted(set(buckets["machine"]) | set(_declared(m_name, settings, "machine")))
-
-    tri = update_settings_array(settings, process_keys=p_keys,
-                                filament_keys=f_keys, printer_keys=m_keys)
+    # 机器页不改：不往机器槽写任何键。机器槽里原有的内容由
+    # update_settings_array 留在末尾那个槽里；机器预设（含起始 G-code）
+    # 继续由 Bambu Studio 本机机型预设提供。
+    tri = update_settings_array(settings, process_keys=p_keys, filament_keys=f_keys)
     # 保持工程原有的存储形态：这个键在 project_settings.config 里是数组，
     # 但 ThreeMfProject 内部把数组存成 JSON 文本，写回时也要还原成文本，
     # 否则底层 _typed_settings() 会再包一层。
     # 原工程里根本没有这个键时（被裁过的工程），先把它登记成数组类型，
     # 否则会作为一个纯字符串写进去，Studio 读不出来。
     if hasattr(project, "ensure_array_key"):
-        project.ensure_array_key("different_settings_to_system", 3)
+        # list_lens 还决定写回时截断到几项：必须按真实槽数（耗材数 + 2）登记。
+        project.ensure_array_key("different_settings_to_system", len(tri))
     settings["different_settings_to_system"] = json.dumps(tri, ensure_ascii=False)
     n_p = len([x for x in tri[0].split(";") if x])
     n_f = len([x for x in tri[1].split(";") if x])
-    n_m = len([x for x in tri[2].split(";") if x])
     tail = ("；" + "，".join(align_notes)) if align_notes else ""
-    return (f"工艺 {n_p} 项 / 耗材 {n_f} 项 / 机器 {n_m} 项"
-            f"（预设「{preset_name or '无法解析'}」{tail}）")
+    return (f"工艺 {n_p} 项 / 耗材 {n_f} 项（机器设置保持原样"
+            f"；预设「{preset_name or '无法解析'}」{tail}）")
 
 
 def _first_num(v):

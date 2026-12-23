@@ -368,5 +368,34 @@ class TestReport(unittest.TestCase):
             self.assertIn("外壁速度", text)
 
 
+class TestNozzleScalingProvenance(unittest.TestCase):
+    """0.2 喷嘴工程里已有的几何值不能再按 0.4 缩放一次。"""
+
+    GEOMETRY = {
+        "layer_height": "0.12",
+        "initial_layer_print_height": "0.1",
+        "line_width": "0.22",
+        "outer_wall_line_width": "0.22",
+        "inner_wall_line_width": "0.22",
+        "sparse_infill_line_width": "0.22",
+        "top_surface_line_width": "0.22",
+        "internal_solid_infill_line_width": "0.22",
+        "initial_layer_line_width": "0.25",
+    }
+
+    def test_user_geometry_for_02mm_nozzle_is_not_halved(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = build_sample(Path(td) / "a.3mf", printer_model="Bambu Lab P1S",
+                             filament="PLA", nozzle=0.2)
+            proj = threemf.ThreeMfProject.load(p)
+            proj.settings.update(self.GEOMETRY)
+            res = rules_engine.RulesEngine(RULES).optimize(
+                proj.settings, printer_key="P1S", filament_key="PLA",
+                nozzle=0.2, mode_key="balanced")
+        for key, raw in self.GEOMETRY.items():
+            self.assertAlmostEqual(float(res.values[key]), float(raw), places=4,
+                                   msg=f"{key} 被二次缩放：{res.values.get(key)}")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

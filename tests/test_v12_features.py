@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from core import machine_sync, preset_diff, seam_plan, thermal
 
@@ -213,12 +214,63 @@ class TestSplitByScope(unittest.TestCase):
             settings,
             process_keys=["layer_height"],
             filament_keys=["fan_min_speed"],
-            printer_keys=["machine_max_speed_x"],
         )
         self.assertEqual(len(out), 3)
         self.assertIn("layer_height", out[0])
         self.assertIn("fan_min_speed", out[1])
-        self.assertIn("machine_max_speed_x", out[2])
+        # 单卷耗材时最后一个槽就是机器槽：不声明任何机器改动，保持为空。
+        self.assertEqual(out[2], "")
+
+    def test_update_settings_array_keeps_multi_filament_printer_slot(self):
+        """两卷耗材时数组是 4 槽；截成 3 槽会把机器槽挤掉、声明全部错位。"""
+        settings = {"different_settings_to_system": ["", "", "", ""]}
+        out = preset_diff.update_settings_array(
+            settings,
+            process_keys=["layer_height"],
+            filament_keys=["fan_min_speed"],
+        )
+        self.assertEqual(len(out), 4)
+        self.assertIn("layer_height", out[0])
+        self.assertIn("fan_min_speed", out[1])
+        self.assertEqual(out[2], "")
+        self.assertEqual(out[3], "")
+
+    def test_update_settings_array_never_touches_printer_slot(self):
+        settings = {"different_settings_to_system": ["p", "f1", "f2", "machine_existing"]}
+        out = preset_diff.update_settings_array(
+            settings,
+            process_keys=["layer_height"],
+            filament_keys=["fan_min_speed"],
+        )
+        self.assertEqual(out[2], "f2")
+        self.assertEqual(out[3], "machine_existing")
+
+    def test_apply_to_project_registers_real_slot_count_and_leaves_machine_alone(self):
+        """两卷耗材时 list_lens 必须登记成 4，否则写回 3MF 时仍会被截回三槽。"""
+        class FakeProject:
+            def __init__(self):
+                self.settings = {
+                    "different_settings_to_system": json.dumps(["", "", "", ""]),
+                    "print_settings_id": "fake process",
+                    "filament_settings_id": json.dumps(["fake filament"]),
+                }
+                self.ensured = None
+
+            def ensure_array_key(self, key, length):
+                self.ensured = (key, length)
+
+        proj = FakeProject()
+        with mock.patch.object(preset_diff, "process_diff", return_value=["layer_height"]), \
+                mock.patch.object(preset_diff, "align_filament_identity", return_value=[]), \
+                mock.patch.object(preset_diff, "_declared", return_value=[]):
+            note = preset_diff.apply_to_project(proj)
+        slots = json.loads(proj.settings["different_settings_to_system"])
+        self.assertEqual(len(slots), 4)
+        self.assertEqual(proj.ensured, ("different_settings_to_system", 4))
+        self.assertEqual(slots[2], "")
+        self.assertEqual(slots[3], "")
+        self.assertIn("layer_height", slots[0])
+        self.assertIn("机器设置保持原样", note)
 
 
 class TestThermalFanTrim(unittest.TestCase):

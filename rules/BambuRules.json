@@ -1,7 +1,7 @@
 {
  "meta": {
   "name": "Bambu Smart Tuner 规则库",
-  "version": "1.4.0",
+    "version": "1.4.1",
   "updated": "2026-12-20",
   "author": "Bambu Smart Tuner",
   "note": "本文件是纯数据，改完保存后回到程序点「重新加载规则库」即生效，不需要改代码。所有键名必须存在于 core/schema.py 的参数表中，否则会被忽略并在日志里报警。",
@@ -2087,7 +2087,7 @@
     "internal_bridge_support_thickness": 1.0,
     "max_bridge_length": 0,
     "bridge_no_support": false,
-    "counterbore_hole_bridging": "partially_filtered",
+    "counterbore_hole_bridging": "partiallybridge",
     "small_perimeter_threshold": 3
    },
    "warn": "悬垂全塌区速度压到 20 mm/s、内部桥接加厚到 1.0 mm；小周长阈值 3 mm（小于它的环自动降速）。"
@@ -4929,8 +4929,8 @@
      "磨所有表面"
     ],
     [
-     "all_shells",
-     "磨所有外壳"
+      "allwalls",
+      "磨所有墙体"
     ]
    ],
    "help": "给外表面加粗糙质感，能遮住层纹；尺寸会微微变大。"

@@ -187,7 +187,12 @@ def parse_config(path: str) -> dict:
 
 
 def _scalar(value) -> str:
-    """把 ["137","137"] / "137,137" / 137 统一成第一个标量的字符串。"""
+    """把 ["137","137"] / "137;137" / "137,137" / 137 统一成第一个标量的字符串。
+
+    Studio 的 ``CONFIG_BLOCK`` 对数组使用两种分隔符：耗材字符串类用 ``;``
+    （``PLA;PLA``），数值类用 ``,``（``45,45``）。旧实现只认逗号，会把
+    耗材数组和带引号的数组误判成“切片器改写了参数”。
+    """
     if isinstance(value, (list, tuple)):
         value = value[0] if value else ""
     txt = str(value).strip()
@@ -197,6 +202,8 @@ def _scalar(value) -> str:
             txt = str(arr[0]) if arr else ""
         except ValueError:
             txt = txt.strip("[]").split(",")[0]
+    if ";" in txt:
+        txt = txt.split(";", 1)[0]
     if "," in txt:
         txt = txt.split(",")[0]
     return txt.strip().strip('"').strip()
@@ -283,17 +290,9 @@ CHECKED_KEYS = (
 
 
 def _first(value) -> float:
-    if isinstance(value, (list, tuple)):
-        value = value[0] if value else 0
-    txt = str(value).strip()
-    if txt.startswith("["):
-        try:
-            arr = json.loads(txt)
-            txt = str(arr[0]) if arr else "0"
-        except ValueError:
-            txt = txt.strip("[]").split(",")[0]
+    txt = _scalar(value)
     try:
-        return float(str(txt).strip().strip('"'))
+        return float(txt)
     except ValueError:
         return 0.0
 

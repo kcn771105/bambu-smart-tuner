@@ -170,7 +170,7 @@ def main() -> int:
             "internal_bridge_support_thickness": 1.0,
             "max_bridge_length": 0,
             "bridge_no_support": False,
-            "counterbore_hole_bridging": "partially_filtered",
+            "counterbore_hole_bridging": "partiallybridge",
             "small_perimeter_threshold": 3,
         },
         "warn": "悬垂全塌区速度压到 20 mm/s、内部桥接加厚到 1.0 mm；小周长阈值 3 mm（小于它的环自动降速）。",

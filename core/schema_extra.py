@@ -103,7 +103,7 @@ EXTRA_PARAMS: list[tuple] = [
 
     # ============================================================ 磨砂皮肤
     ("fuzzy_skin", "磨砂皮肤", "quality", "enum", 0, 0, 1, "",
-     ("none", "external", "all", "all_shells"), 2, False),
+     ("none", "external", "all", "allwalls"), 2, False),
     ("fuzzy_skin_thickness", "磨砂厚度", "quality", "float", 0.01, 2, 0.05, "mm", (), 2, True),
     ("fuzzy_skin_point_distance", "磨砂点距", "quality", "float", 0.05, 2, 0.05, "mm", (), 2, True),
     ("fuzzy_skin_first_layer", "首层也磨砂", "quality", "bool", 0, 1, 1, "", (), 0, True),
@@ -128,7 +128,7 @@ EXTRA_PARAMS: list[tuple] = [
     ("thick_bridges", "厚桥接", "speed", "bool", 0, 1, 1, "", (), 0, True),
     ("internal_bridge_support_thickness", "内部桥接支撑厚度", "speed", "float", 0, 5, 0.1, "mm", (), 1, True),
     ("counterbore_hole_bridging", "沉孔桥接", "speed", "enum", 0, 0, 1, "",
-     ("none", "partially_filtered", "filtered", "disabled"), 2, True),
+     ("none", "partiallybridge", "sacrificiallayer"), 2, True),
     ("overhang_totally_speed", "全悬垂速度", "speed", "float", 5, 300, 5, "mm/s", (), 0, True),
 
     # ============================================================ 表面 / 壳层补充

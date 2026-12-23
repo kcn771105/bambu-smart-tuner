@@ -19,7 +19,7 @@ from pathlib import Path
 if __package__ in (None, ""):                       # 允许 python cli.py 直接跑
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core import (bambu_profiles, detector, hardware, machine_sync,  # noqa: E402
+from core import (bambu_profiles, detector, filament_write, hardware, machine_sync,  # noqa: E402
                   model_analysis, preset_diff, report, rules_engine, schema,
                   slice_check, studio_env, thermal, threemf)
 
@@ -142,6 +142,54 @@ def _do_optimize(path: Path, a, engine, overlay: dict | None, rules) -> tuple[th
     return proj, det, res, profile
 
 
+def _filament_slots(settings: dict) -> int:
+    """当前工程有几个耗材槽（filament_settings_id 按耗材分槽）。"""
+    raw = settings.get("filament_settings_id")
+    if isinstance(raw, list):
+        return max(1, len(raw))
+    if isinstance(raw, str) and raw.strip().startswith("["):
+        try:
+            arr = json.loads(raw)
+            if isinstance(arr, list):
+                return max(1, len(arr))
+        except (ValueError, TypeError):
+            pass
+    return 1
+
+
+def _save_result(proj, det, res, a, rules, *, target=None):
+    """把优化结果、机型同步、耗材另存和差异声明一次写全后保存。
+
+    单文件 optimize 和批量 batch 必须走同一条保存流水线；此前 batch 只写了
+    优化值，漏掉机型同步和 --filament-mode new，参数在命令行里看似接受却无效。
+    """
+    written, skipped = proj.apply(res.write_values, allow_missing=res.allow_missing)
+    # v1.2：机型和界面不一致时同步机器页，否则 Studio 打开会按旧机型覆盖回来
+    mp = machine_sync.plan(rules, printer_key=det.printer_key if a.printer is None else a.printer,
+                           nozzle=res.nozzle, detected_key=det.printer_key,
+                           current=proj.settings)
+    if mp.ops:
+        if "print_compatible_printers" in mp.ops:
+            # 兼容机型清单只保留当前这一项。工程里原清单可能是 4 项，写回时若沿用
+            # 原数组长度，Studio 又会拿旧机型的兼容项来校验。
+            proj.ensure_array_key("print_compatible_printers", 1)
+        proj.apply(mp.ops, allow_missing=machine_sync.SYNC_KEYS)
+    # 耗材页「另存为原名+优化」；keep/file 不改名。
+    fp = filament_write.plan(
+        getattr(a, "filament_mode", "file"),
+        base_name=str(proj.settings.get("filament_settings_id") or ""),
+        settings=proj.settings,
+        slots=_filament_slots(proj.settings))
+    if fp.ops:
+        proj.apply(fp.ops, allow_missing=frozenset({"filament_settings_id"}))
+    preset_diff.apply_to_project(
+        proj, also=(list(res.write_values.keys()) + list(mp.ops.keys())
+                    + list(fp.ops.keys())))
+    out = proj.save_as(target) if target else proj.save_copy()
+    return {"written": written, "skipped": skipped, "machine": mp,
+            "filament": fp, "out": out}
+
+
 def cmd_optimize(a) -> int:
     rules = rules_engine.load_rules(a.rules)
     engine = rules_engine.RulesEngine(rules)
@@ -156,19 +204,16 @@ def cmd_optimize(a) -> int:
         overlay = bambu_profiles.to_overlay(match)
 
     proj, det, res, profile = _do_optimize(Path(a.file), a, engine, overlay, rules)
-    written, skipped = proj.apply(res.write_values, allow_missing=res.allow_missing)
-    # v1.2：机型和界面不一致时同步机器页，否则 Studio 打开会按旧机型覆盖回来
-    mp = machine_sync.plan(rules, printer_key=det.printer_key if a.printer is None else a.printer,
-                           nozzle=res.nozzle, detected_key=det.printer_key,
-                           current=proj.settings)
-    if mp.ops:
-        proj.apply(mp.ops, allow_missing=machine_sync.SYNC_KEYS)
-    preset_diff.apply_to_project(
-        proj, also=list(res.write_values.keys()) + list(mp.ops.keys()))
-    out = proj.save_as(a.out) if a.out else proj.save_copy()
+    saved = _save_result(proj, det, res, a, rules, target=a.out)
+    written, skipped, mp, fp, out = (saved["written"], saved["skipped"],
+                                     saved["machine"], saved["filament"], saved["out"])
     for n in mp.notes:
         print(f"机型同步  : {n}")
     for w in mp.warnings:
+        print(f"  ⚠ {w}")
+    for n in fp.notes:
+        print(f"耗材另存  : {n}")
+    for w in fp.warnings:
         print(f"  ⚠ {w}")
 
     print(f"源工程    : {proj.path}")
@@ -223,10 +268,15 @@ def cmd_batch(a) -> int:
                 md_name = outdir / f"{f.stem}_optimized.md"
                 md_name.write_text(md, encoding="utf-8")
                 report.rows_to_csv(res.rows, md_name.with_suffix(".csv"))
-            proj.apply(res.write_values, allow_missing=res.allow_missing)
-            preset_diff.apply_to_project(proj, also=list(res.write_values.keys()))
-            proj.save_as(target)
-            print(f"  ✓ {f.name:40s} {res.changed_count:3d} 项改动  {res.time.delta_pct:+6.1f}%")
+            saved = _save_result(proj, det, res, a, rules, target=target)
+            mp, fp = saved["machine"], saved["filament"]
+            extra = ""
+            if fp.ops:
+                extra += f"  耗材→{fp.name}"
+            if mp.changed:
+                extra += "  已同步机型"
+            print(f"  ✓ {f.name:40s} {res.changed_count:3d} 项改动  "
+                  f"{res.time.delta_pct:+6.1f}%{extra}")
             ok += 1
         except Exception as exc:                    # 单个失败不影响其余
             print(f"  ✗ {f.name:40s} {type(exc).__name__}: {exc}", file=sys.stderr)

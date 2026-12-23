@@ -386,6 +386,10 @@ class ProjectWorkflowMixin:
                 current=self.project.settings)
             machine_written = 0
             if mp.ops:
+                if "print_compatible_printers" in mp.ops:
+                    # 兼容机型清单要变成当前这一项；不更新数组长度的话，写回时
+                    # 旧机型的兼容项会被补齐回来，Studio 仍可能拒切。
+                    self.project.ensure_array_key("print_compatible_printers", 1)
                 mv, _ms = self.project.apply(mp.ops, allow_missing=machine_sync.SYNC_KEYS)
                 machine_written = len(mv)
             # 耗材页的处理方式：keep 档在引擎里已经把这些键筛掉了；

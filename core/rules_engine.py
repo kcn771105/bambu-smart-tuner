@@ -350,6 +350,7 @@ class RulesEngine:
         self._plate_info = ""
         self._sources = {}
         self._shape_keys = set()
+        self._rule_origin = set()      # 当前值由规则库直接定出的键（缩放从 0.4 基线起算）
         self._thermal_rows = []
         self._room_note = ""
         self._thermal_text = ""
@@ -448,7 +449,8 @@ class RulesEngine:
             ov_label = filament_overlay.get("label") or "自定义耗材"
             if filament_overlay.get("baseline"):
                 accepted_overlay = self._apply_set(values, reasons, filament_overlay["baseline"],
-                                                   f"自定义耗材 {ov_label}", warnings)
+                                                   f"自定义耗材 {ov_label}", warnings,
+                                                   user_calibrated=True)
                 planned_missing.update(accepted_overlay & thermal.STANDARD_KEYS)
             notes.append(
                 f"已套用自定义耗材「{ov_label}」的标定值（族 {filament_overlay.get('family', '?')}）；"
@@ -481,14 +483,29 @@ class RulesEngine:
 
         # ---- 7：喷嘴等比缩放
         if self.options.get("nozzle_scaling", True):
-            ratio = float(nozzle) / 0.4
-            if abs(ratio - 1.0) > 1e-6:
-                notes.append(f"已按喷嘴 {nozzle:g} mm 对层高/线宽做等比缩放（系数 {ratio:.2f}）。")
-                for key, s in schema.PARAMS.items():
-                    if s.nozzle_scaled and key in values and isinstance(values[key], (int, float)):
-                        old = float(values[key])
-                        values[key] = old * ratio
-                        reasons[key].append(f"喷嘴缩放 ×{ratio:.2f}")
+            # 规则库里的几何值是按 0.4 喷嘴写的，从 0.4 起算；
+            # 工程里已有的值（或用户自定义耗材标定值）本来就是当前喷嘴下的值，
+            # 再从 0.4 缩放一次会把它打回 0.4 的量级（0.2 → 0.1 造成喷头撞底板）。
+            source_nozzle = (
+                float(hw.nozzle_diameter) if hw is not None and hw.nozzle_diameter
+                else hardware.settings_nozzle_diameter(current) or float(nozzle)
+            )
+            scaled_any = False
+            for key, s in schema.PARAMS.items():
+                if not (s.nozzle_scaled and key in values and isinstance(values[key], (int, float))):
+                    continue
+                base = 0.4 if key in self._rule_origin else source_nozzle
+                ratio = float(nozzle) / base
+                if abs(ratio - 1.0) <= 1e-6:
+                    continue
+                old = float(values[key])
+                values[key] = old * ratio
+                scaled_any = True
+                reasons[key].append(f"喷嘴缩放 ×{ratio:.2f}")
+            if scaled_any:
+                notes.append(
+                    f"已按喷嘴 {nozzle:g} mm 对层高/线宽做等比缩放，"
+                    "规则库数值从 0.4 mm 基线缩放，工程/用户标定值从工程喷嘴缩放。")
 
         # ---- 7.5：逐件形状自适应（在模式档/交叉规则之上做「按件」微调，
         #            但不改它们的绝对选项——那是模式档替用户做的选择）
@@ -1324,8 +1341,17 @@ class RulesEngine:
             self.unknown_keys.add(key)
         return s
 
+    def _mark_rule_origin(self, key: str) -> None:
+        """标记该键的当前值由规则库直接定出，等比缩放应从规则基线 0.4 起算。"""
+        self._rule_origin.add(key)
+
+    def _mark_user_origin(self, key: str) -> None:
+        """标记该键的当前值来自工程/用户标定，等比缩放应从工程喷嘴起算。"""
+        self._rule_origin.discard(key)
+
     def _apply_set(self, values, reasons, mapping: dict, why: str, warnings: list[str],
-                   respect_project: bool = False, lock: bool = False) -> set[str]:
+                    respect_project: bool = False, lock: bool = False,
+                    user_calibrated: bool = False) -> set[str]:
         applied: set[str] = set()
         for key, raw in mapping.items():
             s = self._lookup(key)
@@ -1336,18 +1362,21 @@ class RulesEngine:
                 # 这样「耗材差异」是相对用户当前值的一个温和修正，
                 # 而不是用我们自造的绝对值把用户的设置覆盖掉。
                 self._apply_ops(values, reasons, {key: raw}, why, warnings,
-                                respect_locked=True, lock=lock)
+                                respect_locked=True, lock=lock,
+                                user_origin=user_calibrated)
                 continue
             if s.preserve and key in self._user_values:
                 # 用户实测标定值：不覆盖，但仍要把用户值放进基准，
                 # 这样后续层（模式/交叉）能在这个基准上做加减，而不是找不到基线。
                 values[key] = self._user_values[key]
+                self._mark_user_origin(key)
                 reasons[key].append("保留工程中的用户标定值")
                 continue
             if respect_project and key in self._user_values:
                 # 「工程里已有值 = 用户自己挑的起点」：
                 # 通用基准层不覆盖它，只把它当基准，后续层在此之上继续调。
                 values[key] = self._user_values[key]
+                self._mark_user_origin(key)
                 reasons[key].append(
                     f"以工程当前值 {schema.display(s, self._user_values[key])} 为基准（工程里已有该设置，不套用默认值）")
                 continue
@@ -1360,6 +1389,10 @@ class RulesEngine:
             applied.add(key)
             if lock:
                 self._locked.add(key)
+            if user_calibrated:
+                self._mark_user_origin(key)
+            else:
+                self._mark_rule_origin(key)
             if prev is None:
                 reasons[key].append(why)
             elif not _same(s, prev, v):
@@ -1367,11 +1400,12 @@ class RulesEngine:
         return applied
 
     def _apply_ops(self, values, reasons, ops: dict, why: str, warnings: list[str],
-                   allow_preserve: bool = False,
-                   respect_locked: bool = False,
-                   lock: bool = False,
-                   band: bool = True,
-                   no_remul: set[str] | frozenset[str] = frozenset()) -> None:
+                    allow_preserve: bool = False,
+                    respect_locked: bool = False,
+                    lock: bool = False,
+                    band: bool = True,
+                    no_remul: set[str] | frozenset[str] = frozenset(),
+                    user_origin: bool = False) -> None:
         """band=False：这一层的倍率是**作者意图**（如模式档把层高 ×0.4），
         不参与叠乘总闸；只有「在别人结果上再打折」的层才需要闸。"""
         for key, op in ops.items():
@@ -1394,6 +1428,7 @@ class RulesEngine:
                 # 以用户值为基准继续微调（而不是跳过）。
                 if key in self._user_values:
                     values[key] = self._user_values[key]
+                    self._mark_user_origin(key)
                     reasons[key].append(f"以工程当前值 {schema.display(s, values[key])} 为基准")
                 else:
                     warnings.append(f"规则库 {why} 引用了无基准值的参数 {key}，已跳过。")
@@ -1401,6 +1436,7 @@ class RulesEngine:
             elif s.preserve and key in self._user_values and not allow_preserve:
                 # 用户实测标定值：模式/交叉层不覆盖（形状层可覆盖，见 allow_preserve）
                 values[key] = self._user_values[key]
+                self._mark_user_origin(key)
                 continue
             cur = values[key]
             if s.kind in KIND_STR or s.kind == schema.BOOL:
@@ -1411,6 +1447,10 @@ class RulesEngine:
                         self._sources[key] = why
                         if lock:
                             self._locked.add(key)
+                        if user_origin:
+                            self._mark_user_origin(key)
+                        else:
+                            self._mark_rule_origin(key)
                         reasons[key].append(f"{why}：{cur} → {nv}")
                 continue
             try:
@@ -1436,6 +1476,10 @@ class RulesEngine:
             if not _same(s, cur, nv):
                 values[key] = nv
                 self._sources[key] = why
+                if user_origin:
+                    self._mark_user_origin(key)
+                else:
+                    self._mark_rule_origin(key)
                 reasons[key].append(f"{why}：{schema.display(s, cur)} → {schema.display(s, nv)}")
 
     def _match(self, when: dict, ctx: dict) -> bool:

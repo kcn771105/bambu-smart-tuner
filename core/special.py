@@ -31,7 +31,7 @@ _FALLBACK: list[dict] = [
      "help": "把圆弧压成 G2/G3 指令，圆孔更圆、文件更小；老固件不认时关掉。"},
     {"key": "fuzzy_skin", "label": "磨砂皮肤", "kind": "enum",
      "choices": [("none", "不磨砂（默认）"), ("external", "只磨外表面"),
-                 ("all", "磨所有表面"), ("all_shells", "磨所有外壳")],
+                  ("all", "磨所有表面"), ("allwalls", "磨所有墙体")],
      "help": "给外表面加粗糙质感，能遮住层纹；会让尺寸微微变大。"},
     {"key": "avoid_crossing_wall_includes_support", "label": "避墙时也避支撑", "kind": "bool",
      "choices": [("1", "开启"), ("0", "关闭")],
@@ -88,6 +88,8 @@ def truthy(value) -> bool:
 def _norm(kind: str, value) -> tuple[bool, object]:
     """把界面上拿到的字符串转成要写进工程的值。返回 (是否合法, 值)。"""
     txt = str(value).strip()
+    # 1.4.0 界面曾提供两个非 Studio 枚举名；兼容旧版保存的选择。
+    txt = {"all_shells": "allwalls", "partially_filtered": "partiallybridge"}.get(txt, txt)
     if kind == "bool":
         if txt in ("1", "true", "True", "开", "开启"):
             return True, True

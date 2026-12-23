@@ -203,6 +203,26 @@ class TestCompareAll:
                                        {"brim_type": "auto_brim"})
         assert rows[0][3] == "overridden"
 
+    def test_gcode_semicolon_arrays_are_not_false_mismatches(self):
+        # Studio 的 CONFIG_BLOCK 把耗材/系数数组写成分号分隔；旧解析只拆逗号，
+        # 会把确实生效的耗材类型、流量系数误报成「被切片器改写」。
+        want = {
+            "filament_type": ["PLA", "PLA"],
+            "volumetric_speed_coefficients": ["0 0 0 0 0 0"] * 4,
+        }
+        cfg = {
+            "filament_type": "PLA;PLA",
+            "volumetric_speed_coefficients": '"0 0 0 0 0 0";"0 0 0 0 0 0"',
+        }
+        rows = slice_check.compare_all(want, cfg)
+        assert [row[3] for row in rows] == ["ok", "ok"]
+
+    def test_comma_numeric_array_first_value(self):
+        # 板温的 CONFIG_BLOCK 值是 "45,45"；它此前被 _first 误解析成 0，
+        # 验证器只好回退到另一个板温字段 55，报出假的不一致。
+        assert slice_check._first("45,45") == 45.0
+        assert slice_check._first(["45", "45"]) == 45.0
+
 
 class TestHeadlessCopy:
     def test_zero_filament_index_becomes_one(self, tmp_path):

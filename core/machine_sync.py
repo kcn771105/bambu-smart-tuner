@@ -87,6 +87,30 @@ def _first_str(v: Any) -> str:
     return items[0] if items else ""
 
 
+def _same_value(a: Any, b: Any) -> bool:
+    """比较两个配置值是否语义相同：``["0.4"]`` 与 ``[0.4]`` 都是 0.4 mm。"""
+    sa, sb = str(a).strip(), str(b).strip()
+    if sa == sb:
+        return True
+    try:
+        pa, pb = json.loads(sa), json.loads(sb)
+    except (TypeError, ValueError):
+        return False
+    if isinstance(pa, list) and isinstance(pb, list):
+        if len(pa) != len(pb):
+            return False
+        try:
+            return all(abs(float(x) - float(y)) < 1e-9 for x, y in zip(pa, pb))
+        except (TypeError, ValueError):
+            # 非数值列表（例如 printable_area 的 "0x0" 点串）沿用原来的
+            # 写法级比较：文本格式不同时仍算需要写回，行为与旧版一致。
+            return False
+    try:
+        return abs(float(pa) - float(pb)) < 1e-9
+    except (TypeError, ValueError):
+        return pa == pb
+
+
 def _slots(v: Any) -> int:
     return max(1, len(_as_list(v)))
 
@@ -271,7 +295,7 @@ def plan(rules: dict, printer_key: str, *, nozzle: float = 0.4,
         if not same_var:
             out.ops["printer_variant"] = want
         out.ops = {k: v for k, v in out.ops.items()
-                   if str((current or {}).get(k, "")).strip() != str(v).strip()}
+                   if not _same_value((current or {}).get(k, ""), v)}
         out.changed = bool(out.ops)
         out.notes.append(
             f"机型同步：机型没换，但喷嘴从工程里的 {cur_noz or '?'} mm 改成了 {want} mm，"
@@ -283,9 +307,15 @@ def plan(rules: dict, printer_key: str, *, nozzle: float = 0.4,
     cur = current or {}
 
     # ---- 机型标识
-    out.ops["printer_model"] = label
+    # 换机型时喷嘴也可能同时换了。这几项必须和 printer_settings_id 一起写，
+    # 否则文件里会出现「名字写着 0.4 nozzle，printer_variant/nozzle_diameter 还是 0.2」
+    # 的自相矛盾状态，Bambu Studio 实际切片会直接报 invalid parameter。
     noz_txt = f"{float(nozzle):g}"
+    out.ops["printer_model"] = label
     out.ops["printer_settings_id"] = f"{label} {noz_txt} nozzle"
+    out.ops["printer_variant"] = noz_txt
+    out.ops["nozzle_diameter"] = json.dumps(
+        [float(nozzle)] * _slots(cur.get("nozzle_diameter")), ensure_ascii=False)
 
     # ---- 板面
     pts = _area_points(bed)
@@ -396,7 +426,7 @@ def plan(rules: dict, printer_key: str, *, nozzle: float = 0.4,
     # 这些键都在 SYNC_KEYS 里，保存时按 allow_missing 补写，不会被当成脏键。
     effective: dict[str, str] = {}
     for key, val in out.ops.items():
-        if key in cur and str(cur.get(key)).strip() == str(val).strip():
+        if key in cur and _same_value(cur.get(key), val):
             continue
         effective[key] = val
     added = sorted(k for k in effective if k not in cur)
