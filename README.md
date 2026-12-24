@@ -62,6 +62,15 @@ python cli.py optimize samples\shape_gear_small.3mf -m quick -o tmp\shape_gear_q
 
 **② 推送 main 自动发版 + 应用内在线升级**：`.github/workflows/release.yml` 由 `push: branches: [main]` 触发，读 `core/version.py` 的 `APP_VERSION` 并与 `rules/BambuRules.json` 的 `meta.version` 核对 → 远端没有这个 tag 就自动建 → 全量测试 → 构建 Setup / zip / `SHA256SUMS.txt` → 发 Release（说明取 `docs/发行说明-v<tag>.md`）。已发过的版本再推 main 会跳过，不会重复发版。客户端点右上角版本号即检查并在线升级。
 
+**②-a 发布资产归档到本机 `release\`**：GitHub Actions 在云端 runner 上打包并只上传到 GitHub Release，不会写开发机的 `release\`。每次发完后在本机执行一次（或直接不带 `--tag` 补齐所有已发布版本）：
+
+```powershell
+python -X utf8 tools\sync_release_assets.py --tag v1.4.2   # 只同步一个版本
+python -X utf8 tools\sync_release_assets.py                 # 同步全部未删除的 Release
+```
+
+脚本通过 GitHub API 下载 exe / zip / 校验清单到 `release\`：已有且 SHA-256 一致的跳过，新文件先写 `.part` 再原子替换，下载后按 API 的 `digest` 校验；清单按版本改名成 `SHA256SUMS-<tag>.txt`，不会互相覆盖；发布说明存为 `notes-<tag>.md`。2026-12-24 已用该脚本补齐到 v1.4.2。
+
 **③ 界面打磨（沿用墨蓝导轨，只做克制微调）**：`ui/style.py` 仍是单一强调色——浅色页底 `#EEF2F7` / 面板 `#FFFFFF` / 边框 `#E0E6EE` / 钴蓝 `#1B4CC4`，深色 `#0B1118` / `#111922` / `#23303D` / `#4C8DFF`；底色比 v1.4.0 沉一档，白色面板与卡片边界更清楚；圆角与内边距统一（卡片 8px、控件 5px）；选中页签改强调色 + 700 字重、主按钮 700 字重；辅助文字与未选中导轨图标各提亮一档；日志「错误 0 / 警告 0」转中性灰不抢注意力；滚动条 10px、菜单补分隔线、下拉箭头 20px。左侧 56px 导轨、KPI 条带、胶囊档位、说明页居中阅读列全部保持原样，不引入新配色或新结构。`assets/app.png` / `assets/app.ico` 由 `tools/make_icon.py` 复现。
 
 **④ 软件内加入作者链接**：`core/community.py` 是唯一数据源，导航栏「项目链接」菜单与「使用说明」页共用 —— GitHub 仓库 `kcn771105/bambu-smart-tuner`、B 站 UP 主「柯南小鸟」（空间 UID `3546732222745220`，直达 `space.bilibili.com/3546732222745220`）、抖音号 `47061211543`（柯南小鸟，暂走站内搜索页，拿到 sec_uid 后只改 `DOUYIN_URL` 一行）。
@@ -311,7 +320,7 @@ python app.py 某个工程.3mf              # 启动即加载
 
 产物是 PyInstaller onedir 目录（整个目录一起分发，不是单文件）：免费版 `dist\BambuSmartTuner\BambuSmartTuner.exe`，付费版 `dist\BambuSmartTuner-Paid\BambuSmartTuner.exe`。规则库在各自目录的 `rules\BambuRules.json`，可改后不用重打包。`build_exe.bat` 等价于调用 PowerShell 脚本的免费版构建。冻结后的免费版运行 `BambuSmartTuner.exe --check-imports` 输出 `OK`；付费版构建另行用 `BST_EXPECT_EDITION=paid` 自检。免费版不含 `premium/`、付费 UI、二维码/Pillow 或签发工具，付费版不含管理员工具和私钥。
 
-发行打包（在构建之后由发行方执行）：免费版用 `tools\build_windows_release.ps1` 或 `pack_release.ps1 -Version <版本> -Edition free -IncludeChecksums`，生成自包含便携 zip 与安装器；付费版用私有脚本 `tools\build_paid_release.ps1` 或 `pack_release.ps1 -Edition paid -IncludeChecksums`，另行生成 `BambuSmartTuner-Paid-v<版本>-win64.zip` / Paid 安装器 / 支付服务包 / 测试模型包与 `SHA256SUMS-paid.txt`。免费版固定输出 `release\BambuSmartTuner-v<版本>-win64.zip` 与 `release\SHA256SUMS.txt`。不要把付费 zip 或 `dist\BambuSmartTuner-Paid` 上传到公开 GitHub Release。
+发行打包（在构建之后由发行方执行）：免费版用 `tools\build_windows_release.ps1` 或 `pack_release.ps1 -Version <版本> -Edition free -IncludeChecksums`，生成自包含便携 zip 与安装器；付费版用私有脚本 `tools\build_paid_release.ps1` 或 `pack_release.ps1 -Edition paid -IncludeChecksums`，另行生成 `BambuSmartTuner-Paid-v<版本>-win64.zip` / Paid 安装器 / 支付服务包 / 测试模型包与 `SHA256SUMS-paid.txt`。免费版固定输出 `release\BambuSmartTuner-v<版本>-win64.zip` 与 `release\SHA256SUMS.txt`。不要把付费 zip 或 `dist\BambuSmartTuner-Paid` 上传到公开 GitHub Release。发给 GitHub Actions 的云端构建不会回写本机；发布成功后再用 `tools\sync_release_assets.py` 把该版本的 GitHub Release 资产镜像到 `release\`（见上方「②-a」）。
 
 ### 1.3 命令行
 
