@@ -1,4 +1,4 @@
-﻿"""裙边定量（core/adhesion.py）与支撑按模型（core/support_model.py）的回归测试。"""
+"""裙边定量（core/adhesion.py）与支撑按模型（core/support_model.py）的回归测试。"""
 from __future__ import annotations
 
 import io
@@ -9,12 +9,13 @@ from core.model_analysis import ModelProfile, ObjectProfile
 
 
 def obj(sx, sy, sz, *, volume=None, footprint_override=None, overhang=0.0,
-        offset=0.0, oid="o1", index=1):
+        overhang_flat=0.0, offset=0.0, oid="o1", index=1):
     o = ObjectProfile(oid=oid, index=index, size_x=sx, size_y=sy, size_z=sz,
                       min_z=0.0, max_z=sz,
                       volume=volume if volume is not None else sx * sy * sz * 0.6,
                       surface=2 * (sx * sy + sx * sz + sy * sz),
-                      overhang_area=overhang, centre_offset=offset)
+                      overhang_area=overhang, overhang_flat_area=overhang_flat,
+                      centre_offset=offset)
     return o
 
 
@@ -76,26 +77,39 @@ class TestSupportModel(unittest.TestCase):
     def test_large_overhang_dense(self):
         t = support_model.tune(self._prof(overhang=5000), values={"enable_support": 1})
         self.assertEqual(t.ops["support_base_pattern_spacing"], {"set": 1.6})
-        self.assertEqual(t.ops["support_type"], {"set": "normal(auto)"})
-        self.assertEqual(t.ops["support_base_pattern"], {"set": "grid"})
+        self.assertEqual(t.ops["support_type"], {"set": "tree(auto)"})
+        self.assertNotIn("support_base_pattern", t.ops)
 
     def test_tiny_overhang_sparse(self):
         t = support_model.tune(self._prof(overhang=120), values={"enable_support": 1})
         self.assertEqual(t.ops["support_base_pattern_spacing"], {"set": 3.0})
 
-    def test_tall_slim_uses_tree_strong(self):
+    def test_normal_support_is_switched_to_default_tree(self):
+        t = support_model.tune(self._prof(overhang=800),
+                               values={"enable_support": 1,
+                                       "support_type": "normal(auto)"})
+        self.assertEqual(t.ops["support_type"], {"set": "tree(auto)"})
+        self.assertNotIn("support_style", t.ops)
+
+    def test_existing_manual_tree_is_not_overwritten(self):
+        t = support_model.tune(self._prof(overhang=800),
+                               values={"enable_support": 1,
+                                       "support_type": "tree(manual)"})
+        self.assertNotIn("support_type", t.ops)
+
+    def test_tall_slim_keeps_tree_without_style_or_xy_inflation(self):
         tall = ModelProfile(objects=[obj(12, 12, 200, volume=20_000, overhang=800)])
         t = support_model.tune(tall, values={"enable_support": 1})
         self.assertEqual(t.ops["support_type"], {"set": "tree(auto)"})
-        self.assertEqual(t.ops["support_style"], {"set": "tree_strong"})
-        self.assertEqual(t.ops["support_object_xy_distance"], {"set": 0.9})
+        self.assertNotIn("support_style", t.ops)
+        self.assertEqual(t.ops["support_object_xy_distance"], {"set": 0.5})
 
     def test_top_z_follows_layer_height(self):
         p = self._prof(overhang=2000)
         thin = support_model.tune(p, layer_height=0.12, values={"enable_support": 1})
         thick = support_model.tune(p, layer_height=0.28, values={"enable_support": 1})
         self.assertAlmostEqual(thin.ops["support_top_z_distance"]["set"], 0.12, places=2)
-        self.assertAlmostEqual(thick.ops["support_top_z_distance"]["set"], 0.2, places=2)
+        self.assertAlmostEqual(thick.ops["support_top_z_distance"]["set"], 0.22, places=2)
 
 
 class TestEngineIntegration(unittest.TestCase):
@@ -138,15 +152,15 @@ class TestEngineIntegration(unittest.TestCase):
 class TestSupportModelSingleSource(unittest.TestCase):
     """支撑定量参数唯一来源：core/support_model.py。"""
 
-    def _profile(self, overhang=600.0, size_z=40.0, foot=1600.0):
+    def _profile(self, overhang=600.0, size_z=40.0, foot=1600.0, flat=0.0):
         obj = ObjectProfile(
             oid="1", index=0, size_x=40, size_y=40, size_z=size_z,
             min_z=0, max_z=size_z, volume=64_000, surface=9_600,
-            overhang_area=overhang)
+            overhang_area=overhang, overhang_flat_area=flat)
         return ModelProfile(
             objects=[obj], triangles=12, size_x=40, size_y=40, size_z=size_z,
             volume=obj.volume, surface=obj.surface,
-            overhang_area=overhang, footprint=foot)
+            overhang_area=overhang, overhang_flat_area=flat, footprint=foot)
 
     def test_support_off_writes_nothing(self):
         su = support_model.tune(self._profile(), layer_height=0.2,
@@ -165,18 +179,33 @@ class TestSupportModelSingleSource(unittest.TestCase):
         self.assertEqual(su.ops["support_interface_top_layers"], {"set": 3})
         self.assertEqual(su.ops["support_interface_spacing"], {"set": 0.5})
 
+    def test_flat_overhang_gets_zero_interface_spacing(self):
+        su = support_model.tune(self._profile(overhang=5000, flat=5000),
+                                layer_height=0.2, mode="balanced",
+                                values={"enable_support": 1})
+        self.assertEqual(su.ops["support_interface_spacing"], {"set": 0.0})
+        self.assertEqual(su.ops["support_interface_top_layers"], {"set": 3})
+
+    def test_default_gap_top_layers_xy_are_the_recommended_values(self):
+        su = support_model.tune(self._profile(), layer_height=0.2, mode="balanced",
+                                values={"enable_support": 1})
+        self.assertEqual(su.ops["support_top_z_distance"], {"set": 0.16})
+        self.assertEqual(su.ops["support_interface_top_layers"], {"set": 3})
+        self.assertEqual(su.ops["support_object_xy_distance"], {"set": 0.5})
+
     def test_gap_follows_layer_height(self):
         su = support_model.tune(self._profile(), layer_height=0.12,
                                 mode="balanced", values={"enable_support": 1})
         self.assertEqual(su.ops["support_top_z_distance"], {"set": 0.12})
         self.assertGreaterEqual(su.ops["support_bottom_z_distance"]["set"], 0.15)
 
-    def test_slender_gets_tree_strong(self):
+    def test_slender_keeps_tree_and_does_not_write_style(self):
         su = support_model.tune(self._profile(size_z=190, foot=900),
                                 layer_height=0.2, mode="quality",
                                 values={"enable_support": 1})
         self.assertEqual(su.ops["support_type"], {"set": "tree(auto)"})
-        self.assertEqual(su.ops["support_style"], {"set": "tree_strong"})
+        self.assertNotIn("support_style", su.ops)
+        self.assertEqual(su.ops["support_object_xy_distance"], {"set": 0.5})
 
     def test_speed_scales_with_mode_and_cap(self):
         base = dict(layer_height=0.2, values={"enable_support": 1})
@@ -188,17 +217,35 @@ class TestSupportModelSingleSource(unittest.TestCase):
         self.assertLess(slow.ops["support_interface_speed"]["set"],
                         slow.ops["support_speed"]["set"])
 
-    def test_quality_family_turns_on_ironing(self):
+    def test_quality_family_does_not_touch_support_page_or_ironing(self):
         su = support_model.tune(self._profile(), layer_height=0.16, mode="quality",
                                 values={"enable_support": 1})
-        self.assertEqual(su.ops["support_critical_regions_only"], {"set": True})
-        self.assertIn("support_ironing_flow", su.ops)
-        self.assertIn("support_ironing_spacing", su.ops)
+        for key in ("support_critical_regions_only", "support_ironing_flow",
+                    "support_ironing_spacing", "enable_support_ironing",
+                    "support_remove_small_overhang"):
+            self.assertNotIn(key, su.ops)
 
     def test_balanced_does_not_touch_ironing(self):
         su = support_model.tune(self._profile(), layer_height=0.2, mode="balanced",
                                 values={"enable_support": 1})
         self.assertNotIn("support_ironing_flow", su.ops)
+
+    def test_no_mode_or_ease_writes_other_support_page_keys(self):
+        allowed = {
+            "support_base_pattern_spacing", "support_top_z_distance",
+            "support_bottom_z_distance", "support_object_xy_distance",
+            "support_interface_top_layers", "support_interface_bottom_layers",
+            "support_interface_spacing", "support_line_width",
+            "support_type", "support_speed", "support_interface_speed",
+        }
+        for mode in ("strength", "quality", "balanced", "quick", "speed",
+                     "draft", "fine", "ultrafine"):
+            for ease in ("standard", "easy", "max"):
+                su = support_model.tune(self._profile(), layer_height=0.2,
+                                        mode=mode, ease=ease,
+                                        values={"enable_support": 1})
+                self.assertLessEqual(set(su.ops), allowed,
+                                     f"{mode}/{ease} 改写了支撑页其它参数")
 
     def test_rows_are_explainable(self):
         su = support_model.tune(self._profile(), layer_height=0.2, mode="balanced",

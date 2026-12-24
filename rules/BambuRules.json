@@ -1,8 +1,8 @@
 {
  "meta": {
   "name": "Bambu Smart Tuner 规则库",
-    "version": "1.4.1",
-  "updated": "2026-12-20",
+    "version": "1.4.2",
+  "updated": "2026-12-24",
   "author": "Bambu Smart Tuner",
   "note": "本文件是纯数据，改完保存后回到程序点「重新加载规则库」即生效，不需要改代码。所有键名必须存在于 core/schema.py 的参数表中，否则会被忽略并在日志里报警。",
   "howto": {

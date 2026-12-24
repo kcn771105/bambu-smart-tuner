@@ -65,8 +65,8 @@ class TestSupportDecoupledFromShapeTweak(unittest.TestCase):
         self.assertGreater(float(mx.write_values["support_interface_spacing"]),
                            float(std.write_values["support_interface_spacing"]))
 
-    def test_easy_pushes_eight_knobs(self):
-        """「好拆」要肉眼可见：八个旋钮必须一起动，只有一个动用户还是拆不动。"""
+    def test_easy_pushes_removal_knobs_without_touching_support_page(self):
+        """「好拆」只动可拆性旋钮，支撑页/熨烫参数保持工程原值。"""
         easy = _opt(self.proj, self.prof, support_ease="easy", mode_key="quality")
         std = _opt(self.proj, self.prof, support_ease="standard", mode_key="quality")
         wv, sv = easy.write_values, std.write_values
@@ -81,8 +81,9 @@ class TestSupportDecoupledFromShapeTweak(unittest.TestCase):
                              float(sv.get("support_interface_top_layers", 3)))
         self.assertGreater(float(wv["support_base_pattern_spacing"]),
                            float(sv["support_base_pattern_spacing"]))
-        self.assertEqual(str(wv.get("enable_support_ironing")), "0",
-                         "好拆档必须关支撑熨烫：熨烫把接触面压成一片，最难起头")
+        self.assertNotIn("enable_support_ironing", wv)
+        self.assertNotIn("support_critical_regions_only", wv)
+        self.assertNotIn("support_style", wv)
 
     def test_max_is_strictly_looser_than_easy(self):
         easy = _opt(self.proj, self.prof, support_ease="easy").write_values
@@ -109,7 +110,7 @@ class TestSupportLineCarriesNumbers(unittest.TestCase):
         self.assertIn("0.3", res.support_line, "结论卡里必须出现真正写进去的数字")
         self.assertIn("max", res.support_line)
         self.assertIn("XY 间距", res.support_line, "好拆档动了 XY 就要写出来")
-        self.assertIn("支撑熨烫已关", res.support_line, "熨烫被关掉是最容易被忽略的一项")
+        self.assertNotIn("支撑熨烫已关", res.support_line)
 
     def test_line_explains_when_support_is_off(self):
         res = _opt(self.proj, self.prof, support_mode="off", support_ease="max")

@@ -62,6 +62,14 @@ class TestMeasuredSignals(unittest.TestCase):
         self.assertGreater(tower.overhang_top_ratio, 0.6)
         self.assertEqual(plate.overhang_top_ratio, 0.0)
 
+    def test_flat_overhang_area_is_measured(self):
+        """平底式悬垂要单独量出来，接触面线距才能按平面/曲面分档。"""
+        _p1, tower, _r1 = _run(TOWER)
+        _p2, plate, _r2 = _run(PLATE)
+        self.assertGreater(tower.overhang_flat_area, 0.0)
+        self.assertAlmostEqual(tower.overhang_flat_area, tower.overhang_area, delta=0.01)
+        self.assertEqual(plate.overhang_flat_area, 0.0)
+
 
 class TestBridgeRule(unittest.TestCase):
     """跨度够大 → 桥接速度必须被压下来；没有悬垂的件不许动它。"""
@@ -109,11 +117,11 @@ class TestAutoSupport(unittest.TestCase):
         _p, _prof, res = _run(PLATE)
         self.assertNotEqual(_val(res, "enable_support"), "1")
 
-    def test_top_heavy_overhang_gets_extra_interface_layer(self):
-        """上部悬垂下面没东西托，接触面要比下部悬垂多一层。"""
+    def test_top_heavy_overhang_gets_three_interface_layers(self):
+        """顶部统一 3 层，不再按悬垂位置增减。"""
         _p, prof, res = _run(TOWER)
         layers = int(float(_val(res, "support_interface_top_layers") or 0))
-        self.assertGreaterEqual(layers, 3)
+        self.assertEqual(layers, 3)
         self.assertGreaterEqual(prof.overhang_top_ratio, 0.6)
 
     def test_forced_off_wins(self):
@@ -136,6 +144,27 @@ class TestSupportWhitelist(unittest.TestCase):
         for key in ("enable_support", "support_base_pattern_spacing",
                     "support_top_z_distance", "support_interface_top_layers"):
             self.assertIn(key, support_model.SUPPORT_KEYS)
+
+
+class TestRecommendedSupportSurface(unittest.TestCase):
+    """v1.4.2：默认接触面用推荐值，支撑页其它参数保持工程原样。"""
+
+    def test_tower_gets_recommended_contact_values(self):
+        proj, _prof, res = _run(TOWER)
+        self.assertEqual(_val(res, "support_top_z_distance"), "0.16")
+        self.assertEqual(_val(res, "support_interface_top_layers"), "3")
+        self.assertEqual(_val(res, "support_interface_spacing"), "0")
+        self.assertEqual(_val(res, "support_object_xy_distance"), "0.5")
+        self.assertEqual(str(proj.settings.get("support_type")), "tree(auto)")
+
+    def test_support_page_and_ironing_are_not_rewritten(self):
+        _p, _prof, res = _run(TOWER)
+        for key in ("support_style", "support_threshold_angle",
+                    "support_on_build_plate_only", "support_critical_regions_only",
+                    "support_remove_small_overhang", "support_base_pattern",
+                    "support_ironing_flow", "support_ironing_spacing",
+                    "enable_support_ironing"):
+            self.assertNotIn(key, res.write_values, f"{key} 不该被优化器改写")
 
 
 if __name__ == "__main__":

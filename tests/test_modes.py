@@ -107,20 +107,13 @@ class TestModeEffects(unittest.TestCase):
                     self.assertGreaterEqual(float(row.new_value), s.vmin - 1e-6, f"{mode}/{row.key}")
                     self.assertLessEqual(float(row.new_value), s.vmax + 1e-6, f"{mode}/{row.key}")
 
-    def test_fine_mode_uses_official_threshold_angle(self):
-        """精细档 = 官方 0.12mm Fine 档，悬垂判定角 20°。"""
-        res = self._run("fine")
-        self.assertEqual(float(res.values["support_threshold_angle"]), 20.0)
-
-    def test_ultrafine_mode_uses_official_threshold_angle(self):
-        """超精细档 = 官方 0.08mm Extra Fine 档，悬垂判定角 15°。"""
-        res = self._run("ultrafine")
-        self.assertEqual(float(res.values["support_threshold_angle"]), 15.0)
-
-    def test_draft_mode_uses_official_threshold_angle(self):
-        """草稿档 = 官方 0.24mm Draft 档，判定角放宽到 35°。"""
-        res = self._run("draft")
-        self.assertEqual(float(res.values["support_threshold_angle"]), 35.0)
+    def test_modes_preserve_threshold_angle(self):
+        """各打印档不改支撑页的判定角——这是用户页面上自己设的参数。"""
+        for mode in ALL_MODES:
+            with self.subTest(mode=mode):
+                res = self._run(mode)
+                self.assertNotIn("support_threshold_angle", res.write_values)
+                self.assertNotIn("support_threshold_angle", res.values)
 
     def test_draft_mode_does_not_thicken(self):
         """草稿档只求快：不加厚墙体、不动填充密度。"""

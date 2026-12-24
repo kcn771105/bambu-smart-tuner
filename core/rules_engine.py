@@ -776,7 +776,9 @@ class RulesEngine:
                 warnings.append(f"裙边定量计算失败（已跳过）：{exc}")
 
         # ---- 7.76：支撑按模型尺寸定量（密度/间隙/安全距/形态）
-        support_allowed = {"enable_support", "support_threshold_angle"}
+        # 自动支撑判定只允许动「开/关」；样式、阈值角度、只在打印板生成、
+        # 仅关键区域、移除小悬空这些支撑页参数不归本工具改（保留工程原值）。
+        support_allowed = {"enable_support"}
         self._support_line = ""
         # 支撑开关：auto = 按模型判断（默认）；on = 强制开启；off = 强制关闭
         _support_mode = (support_mode or "auto").lower()
@@ -821,13 +823,16 @@ class RulesEngine:
                                          and "enable_support" in current else None),
                     has_model=True,
                     mode_angle=getattr(self, "_mode_support_angle", None))
-                if dec.ops:
-                    support_allowed.update(dec.ops)
+                # decide() 会顺带算出判定角/形态等，但本工具只采纳它的开关结论。
+                # 不把这些附带 ops 写入，否则会覆盖用户原工程的支撑样式与阈值。
+                _dec_ops = {k: v for k, v in dec.ops.items() if k == "enable_support"}
+                if _dec_ops:
+                    support_allowed.update(_dec_ops)
                     if dec.enable:
-                        planned_missing.update(dec.ops)
-                    self._apply_ops(values, reasons, dec.ops, "支撑按模型几何",
+                        planned_missing.update(_dec_ops)
+                    self._apply_ops(values, reasons, _dec_ops, "支撑按模型几何",
                                     warnings, allow_preserve=True, respect_locked=False)
-                notes.extend(dec.reasons[:3])
+                notes.extend(dec.reasons[:1])
                 # 一句话交代「这次到底开没开」——结论卡要能直接看到，不能只躺在日志里
                 _why = (dec.reasons[0] if dec.reasons else "").strip()
                 for _pre in ("需要支撑：", "需要支撑:", "不需要支撑：", "不需要支撑:"):
@@ -898,6 +903,7 @@ class RulesEngine:
                         "support_interface_spacing": "接触面线距",
                         "support_interface_top_layers": "接触层数",
                         "support_object_xy_distance": "XY 间距",
+                        "support_type": "支撑类型",
                         "support_style": "支撑样式",
                         "support_base_pattern_spacing": "支撑底纹间距"}
                 _kv = []
@@ -905,9 +911,6 @@ class RulesEngine:
                     _op = su.ops.get(_k)
                     if isinstance(_op, dict) and "set" in _op:
                         _kv.append(f"{_l} {_op['set']}")
-                _ir = su.ops.get("enable_support_ironing")
-                if isinstance(_ir, dict) and _ir.get("set") is False:
-                    _kv.append("支撑熨烫已关")
                 if _kv:
                     self._support_line = (
                         (self._support_line + " " if self._support_line else "") +

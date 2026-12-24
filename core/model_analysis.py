@@ -81,6 +81,7 @@ class ObjectProfile:
     surface: float = 0.0
     overhang_area: float = 0.0
     overhang_hi_area: float = 0.0   # 落在上部 40% 高度里的悬垂面积
+    overhang_flat_area: float = 0.0  # 近水平朝下的悬垂面积（平底/平顶类接触面）
     max_bridge_span: float = 0.0    # 最长的一条悬垂边（mm）：越大越像「一大片悬空」
     centre_offset: float = 0.0
     bands: list[BandProfile] = field(default_factory=list)
@@ -288,6 +289,7 @@ class ModelProfile:
     volume: float = 0.0
     surface: float = 0.0
     overhang_area: float = 0.0
+    overhang_flat_area: float = 0.0
     footprint: float = 0.0
     centre_offset: float = 0.0
     layers: int = 0
@@ -473,6 +475,7 @@ def _analyse_object(oid: str, index: int, verts, tris, m, t, *,
     surf = 0.0
     over = 0.0
     over_hi = 0.0
+    over_flat = 0.0
     bridge = 0.0
     cx = cy = 0.0
 
@@ -492,6 +495,8 @@ def _analyse_object(oid: str, index: int, verts, tris, m, t, *,
     bmaxx = [float("-inf")] * BANDS
     bminy = [float("inf")] * BANDS
     bmaxy = [float("-inf")] * BANDS
+
+    flat_cos = -math.cos(math.radians(10.0))  # 与水平面夹角 ≤10° 的朝下表面
 
     for i0 in range(0, len(tris), 1):
         a, b, c = tris[i0]
@@ -517,6 +522,8 @@ def _analyse_object(oid: str, index: int, verts, tris, m, t, *,
         # 朝下且够平 → 需要支撑。但贴床的底面不算悬垂（落在热床上）。
         if unit_nz < -overhang_cos and max(z0, z1, z2) > min_z_guard:
             over += area
+            if unit_nz <= flat_cos:
+                over_flat += area
             # 悬垂落在哪一层，决定要不要加强支撑：上部悬垂下面没东西可撑。
             if (z0 + z1 + z2) / 3.0 > zmin + 0.6 * (zmax - zmin):
                 over_hi += area
@@ -578,6 +585,7 @@ def _analyse_object(oid: str, index: int, verts, tris, m, t, *,
     obj.surface = surf
     obj.overhang_area = over
     obj.overhang_hi_area = over_hi
+    obj.overhang_flat_area = over_flat
     obj.max_bridge_span = bridge
     obj.size_x = maxv[0] - minv[0]
     obj.size_y = maxv[1] - minv[1]
@@ -712,6 +720,7 @@ def analyse(project: threemf.ThreeMfProject, *, overhang_angle: float = 45.0,
             # 封闭的顶面会被误判成「开口容器」。
             obj.surface *= stride
             obj.overhang_area *= stride
+            obj.overhang_flat_area *= stride
             obj.volume *= stride
             for bd in obj.bands:
                 bd.area *= stride
@@ -730,6 +739,7 @@ def analyse(project: threemf.ThreeMfProject, *, overhang_angle: float = 45.0,
     prof.volume = sum(o.volume for o in profiles)
     prof.surface = sum(o.surface for o in profiles)
     prof.overhang_area = sum(o.overhang_area for o in profiles)
+    prof.overhang_flat_area = sum(o.overhang_flat_area for o in profiles)
     # 底面积 = 各对象底面积之和（盘面同时打印，面积相加）
     prof.footprint = sum(o.footprint for o in profiles)
     prof.centre_offset = max((o.centre_offset for o in profiles), default=0.0)
