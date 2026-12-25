@@ -11,10 +11,11 @@ from PySide6.QtWidgets import (
     QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from core import bambu_profiles, community, detector, hardware, rules_engine, threemf
+from core import bambu_profiles, community, detector, hardware, i18n, rules_engine, threemf
 from core.version import APP_NAME, is_paid_build, display_name, version_label
 from ui import icon, style
 from ui.dialogs.donate_dialog import show_donate
+from ui.i18n_apply import apply_language
 from ui.pages.coverage_page import CoveragePageMixin
 from ui.pages.help_page import HelpPageMixin
 try:
@@ -59,6 +60,8 @@ class MainWindow(ProjectWorkflowMixin, ConfigControlsMixin, ResultPanelMixin, Ru
         self._config_preference = 380
 
         prefs = _settings()
+        self._ui_language = i18n.normalize(prefs.value("ui/language", i18n.default_language()))
+        i18n.set_language(self._ui_language)
         selected = prefs.value("ui/theme", "light")
         self._ui_theme = selected if selected in style.THEMES else "light"
         self._pages = tuple(PAGES) if HAS_PREMIUM else tuple(p for p in PAGES if p[0] != "precision")
@@ -69,7 +72,7 @@ class MainWindow(ProjectWorkflowMixin, ConfigControlsMixin, ResultPanelMixin, Ru
         except (TypeError, ValueError):
             self._ui_zoom = 1.0
         style.apply_theme(QApplication.instance(), self._ui_zoom, self._ui_theme)
-        self.setWindowTitle(f"{APP_NAME} {version_label()} — 拓竹 3mf 智能调参")
+        self.setWindowTitle(f"{APP_NAME} {version_label()} — {i18n.tr('拓竹 3mf 智能调参')}")
         self.setMinimumSize(1040, 680)
         self.resize(1440, 960)
         # 子对象定时器：窗口销毁时自动取消，避免延迟调用打到已删除的 C++ 对象上。
@@ -91,11 +94,13 @@ class MainWindow(ProjectWorkflowMixin, ConfigControlsMixin, ResultPanelMixin, Ru
         self._refresh_result_theme()
         self._page_changed(0)
         self.statusBar().setSizeGripEnabled(False)
-        self.statusBar().showMessage("就绪")
+        self.statusBar().showMessage(i18n.tr("就绪"))
         self._log("Bambu Smart Tuner 已启动。", "ok")
         self._log(f"已加载规则库 {self.rules_path.name}。")
         # 打包后的付费版不能安装公开免费版更新（会覆盖付费模块），由发行方同步主线。
         self._updates = UpdateController(self, prefs, allow_public_updates=not is_paid_build())
+        if i18n.is_english():
+            self._retranslate()
         # 首次显示后按真实顶栏高度对齐导轨 logo 槽，并按当前缩放校准最小尺寸。
         self._min_timer.start()
 
@@ -117,7 +122,7 @@ class MainWindow(ProjectWorkflowMixin, ConfigControlsMixin, ResultPanelMixin, Ru
         self.shell_header.setObjectName("shellHeader")
         top = QHBoxLayout(self.shell_header)
         top.setContentsMargins(18, 9, 18, 9)
-        self.page_title = QLabel(self._pages[0][2])
+        self.page_title = QLabel(i18n.tr(self._pages[0][2]))
         self.page_title.setObjectName("pageTitle")
         top.addWidget(self.page_title)
         top.addStretch()
@@ -153,6 +158,7 @@ class MainWindow(ProjectWorkflowMixin, ConfigControlsMixin, ResultPanelMixin, Ru
         self.nav_rail.zoom_requested.connect(self._set_ui_zoom)
         self.nav_rail.donate_requested.connect(self._show_donate)
         self.nav_rail.link_requested.connect(self._open_community_link)
+        self.nav_rail.language_requested.connect(self._set_language)
         for w in (self.shell_header, self.lbl_brief, self.table, self.rp_table,
                   self.brief_scroll, self.work_splitter):
             w.installEventFilter(self)
@@ -210,7 +216,7 @@ class MainWindow(ProjectWorkflowMixin, ConfigControlsMixin, ResultPanelMixin, Ru
         self.work_splitter.setSizes([left, available - left])
 
     def _page_changed(self, index: int) -> None:
-        self.page_title.setText(self._pages[index][2])
+        self.page_title.setText(i18n.tr(self._pages[index][2]))
         self.nav_rail.buttons[index].setChecked(True)
         self.nav_rail.refresh(self._ui_theme, self._ui_zoom)
         if index == 0:
@@ -223,6 +229,51 @@ class MainWindow(ProjectWorkflowMixin, ConfigControlsMixin, ResultPanelMixin, Ru
 
     def _toggle_theme(self) -> None:
         self._set_theme("dark" if self._ui_theme == "light" else "light")
+
+    def _set_language(self, tag: str) -> None:
+        code = i18n.normalize(tag)
+        if code == self._ui_language:
+            return
+        self._ui_language = code
+        i18n.set_language(code)
+        _settings().setValue("ui/language", code)
+        self._retranslate()
+        self.statusBar().showMessage(
+            i18n.tr("界面语言已切换") + f"：{i18n.language_name(code)}", 4000)
+
+    def _retranslate(self) -> None:
+        """切语言后原地重译控件树，再让数据驱动的页面按新语言重画一遍。"""
+        self.nav_rail.set_language(self._ui_language)
+        self.nav_rail.refresh(self._ui_theme, self._ui_zoom)
+        index = self.pages.currentIndex()
+        self.page_title.setText(i18n.tr(self._pages[index][2]))
+        self.setWindowTitle(f"{APP_NAME} {version_label()} — {i18n.tr('拓竹 3mf 智能调参')}")
+        self._render_help()
+        self._render_rules_preview()
+        self._render_coverage()
+        if self.result is not None:
+            self._refresh_result_theme()
+        # 重画会新建一批控件（下拉项、表格），所以放在最后再统一重译一遍。
+        # 再补一次：重画过程里有些控件会把 tooltip / 文本写回去（下拉配置、
+        # 徽标计数），等它们写完再译第二遍，否则会残留中文。
+        apply_language(self)
+        QTimer.singleShot(0, self._apply_language_again)
+
+    def _apply_language_again(self) -> None:
+        """重画过程中又被写回去的提示（下拉 help、徽标计数），等事件循环转一圈再译一次。
+
+        窗口可能在这一拍之前就被关掉了，所以先确认 Qt 对象还活着，否则会踩空崩进程。
+        """
+        try:
+            from shiboken6 import isValid
+        except ImportError:                     # 只有 PySide6 环境才有；没有就不检查
+            isValid = None
+        if isValid is not None and not isValid(self):
+            return
+        try:
+            apply_language(self)
+        except (RuntimeError, AttributeError):
+            pass
 
     def _set_theme(self, theme: str) -> None:
         if theme not in style.THEMES or theme == self._ui_theme:

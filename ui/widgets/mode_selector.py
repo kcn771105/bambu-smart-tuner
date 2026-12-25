@@ -30,9 +30,6 @@ class _ModeButton(QPushButton):
         self.setCheckable(True)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
 
-    def text(self) -> str:
-        return self._label
-
     def paintEvent(self, event):
         option = QStyleOptionButton()
         self.initStyleOption(option)

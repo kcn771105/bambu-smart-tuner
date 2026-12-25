@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QAbstractScrollArea, QComboBox, QGridLayout, QHea
                                QLabel, QLineEdit, QMessageBox, QPushButton,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from core import bambu_profiles, detector, rules_engine, schema
+from core import bambu_profiles, detector, i18n, rules_engine, schema
 from ui.widgets.no_wheel_combo import NoWheelComboBox
 
 
@@ -187,7 +187,8 @@ class RulesPageMixin:
                 rng = f"{s.vmin:g}% ~ {s.vmax:g}%"
             else:
                 rng = f"{s.vmin:g} ~ {s.vmax:g} {s.unit}".strip()
-            vals = [row.group_label, row.label, row.new_display, rng, row.reason or ""]
+            vals = [i18n.group_label(row.group, row.group_label), i18n.label(row.key, row.label),
+                    i18n.tr(row.new_display), i18n.tr(rng), i18n.tr(row.reason or "")]
             for c, text in enumerate(vals):
                 it = QTableWidgetItem(text)
                 if c in (1, 2, 3):

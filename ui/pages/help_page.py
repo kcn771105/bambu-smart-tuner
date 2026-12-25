@@ -6,8 +6,55 @@ import html
 
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QTextBrowser, QVBoxLayout, QWidget
 
-from core import community, report
+from core import community, i18n, report
 from ui import style
+
+
+_HELP = {
+    "zh": {
+        "steps": (
+            "Bambu Studio 里摆好模型、选好打印机/耗材/喷嘴。",
+            "在「文件」菜单保存 .3mf 工程。",
+            "把工程拖到调参工作台，或点击「加载 3mf」。核对机型、耗材、喷嘴和打印板。",
+            "选择优化模式，查看参数对比与时长预估，然后点击「保存为 3mf」。",
+            "在 Bambu Studio 打开新文件，确认切片预览后打印。",
+        ),
+        "sections": ("使用流程", "项目与作者", "已知限制", "自定义调参策略"),
+        "pending": "待公布",
+        "rules": (
+            "规则全部在程序目录下的 <code>rules/{name}</code>"
+            "（在哪台机器上运行，这个路径就在那台机器上；想直接定位，去「规则库预览」页点"
+            "「打开 JSON 所在目录」）："
+            "机型硬件上限在 <code>printers</code>，耗材特性在 <code>filaments</code>，"
+            "模式档的加减乘改在 <code>modes</code>，跨维度特例在 <code>interactions</code>，"
+            "板温与风扇在 <code>thermal</code>，几何阈值在 <code>geometry_rules</code>。"
+            "改完回到「规则库预览」页点「重新加载 JSON」，不用重启。"
+        ),
+    },
+    "en": {
+        "steps": (
+            "Place the model in Bambu Studio and pick the printer, filament and nozzle.",
+            "Save a .3mf project from the File menu.",
+            "Drop the project on the workbench (or click “Load 3mf”), then check printer, "
+            "filament, nozzle and build plate.",
+            "Pick a tuning mode, review the parameter table and time estimate, then click "
+            "“Save as 3mf”.",
+            "Open the new file in Bambu Studio, confirm the slice preview, then print.",
+        ),
+        "sections": ("Workflow", "Project & author", "Known limitations",
+                     "Custom tuning rules"),
+        "pending": "TBA",
+        "rules": (
+            "All rules live in <code>rules/{name}</code> next to the app (that path is on the "
+            "machine you run the app on; to locate it, open the “Rules” page and click "
+            "“Open JSON folder”): printer limits in <code>printers</code>, filament traits in "
+            "<code>filaments</code>, mode adjustments in <code>modes</code>, cross-dimension "
+            "exceptions in <code>interactions</code>, plate and fan rules in <code>thermal</code>, "
+            "and geometry thresholds in <code>geometry_rules</code>. After editing, reload the "
+            "JSON from the Rules page — no restart needed."
+        ),
+    },
+}
 
 
 def _li_from_limit(text: str) -> str:
@@ -46,20 +93,20 @@ class HelpPageMixin:
 
     def _render_help(self) -> None:
         colors = style.tokens(getattr(self, "_ui_theme", "light"))
-        steps = "".join(f"<li>{html.escape(s)}</li>" for s in (
-            "Bambu Studio 里摆好模型、选好打印机/耗材/喷嘴。",
-            "在「文件」菜单保存 .3mf 工程。",
-            "把工程拖到调参工作台，或点击「加载 3mf」。核对机型、耗材、喷嘴和打印板。",
-            "选择优化模式，查看参数对比与时长预估，然后点击「保存为 3mf」。",
-            "在 Bambu Studio 打开新文件，确认切片预览后打印。",
-        ))
-        limits = "".join(_li_from_limit(t) for t in report.LIMITATIONS)
+        english = i18n.is_english()
+        copy = _HELP["en" if english else "zh"]
+        steps = "".join(f"<li>{html.escape(s)}</li>" for s in copy["steps"])
+        limits = "".join(_li_from_limit(t) for t in
+                         (report.LIMITATIONS_EN if english else report.LIMITATIONS))
         links = "".join(
             (f'<li><b>{html.escape(link.name)}</b>：{html.escape(link.detail)} — '
              f'<a href="{html.escape(link.url, quote=True)}">{html.escape(link.url)}</a></li>')
             if link.ready else
-            f'<li><b>{html.escape(link.name)}</b>：{html.escape(link.detail)} — 待公布</li>'
+            f'<li><b>{html.escape(link.name)}</b>：{html.escape(link.detail)} — '
+            f'{html.escape(copy["pending"])}</li>'
             for link in community.links())
+        flow_title, links_title, limits_title, rules_title = copy["sections"]
+        rules = copy["rules"].format(name=html.escape(self.rules_path.name))
         scroll = self.help_browser.verticalScrollBar()
         position = scroll.value()
         self.help_browser.setHtml(f"""
@@ -75,19 +122,13 @@ class HelpPageMixin:
           li {{ margin: 6px 0; }}
           .muted {{ color: {colors['subtle']}; }}
         </style>
-        <h2>使用流程</h2>
+        <h2>{html.escape(flow_title)}</h2>
         <ol>{steps}</ol>
-        <h2>项目与作者</h2>
+        <h2>{html.escape(links_title)}</h2>
         <ul>{links}</ul>
-        <h2>已知限制</h2>
+        <h2>{html.escape(limits_title)}</h2>
         <ul>{limits}</ul>
-        <h2>自定义调参策略</h2>
-        <p>规则全部在程序目录下的 <code>rules/{html.escape(self.rules_path.name)}</code>
-        （在哪台机器上运行，这个路径就在那台机器上；想直接定位，去「规则库预览」页点
-        「打开 JSON 所在目录」）：
-        机型硬件上限在 <code>printers</code>，耗材特性在 <code>filaments</code>，
-        模式档的加减乘改在 <code>modes</code>，跨维度特例在 <code>interactions</code>，
-        板温与风扇在 <code>thermal</code>，几何阈值在 <code>geometry_rules</code>。
-        改完回到「规则库预览」页点「重新加载 JSON」，不用重启。</p>
+        <h2>{html.escape(rules_title)}</h2>
+        <p>{rules}</p>
         """)
         scroll.setValue(position)

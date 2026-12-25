@@ -454,7 +454,10 @@ class TestSpeedMode(_Base):
     def test_speed_is_a_mode_radio(self):
         win = self.make_window()
         self.assertIn("speed", win.radios)
-        self.assertEqual(win.radios["speed"].text(), "速度优先")
+        # 按钮上显示的是紧凑名（「速度」），全名「速度优先」在悬停提示里——
+        # 4 列布局下全名会被省略号吃掉，所以显示文字和全名是分开的。
+        self.assertEqual(win.radios["speed"].text(), "速度")
+        self.assertIn("速度优先", win.radios["speed"].toolTip())
         self.assertTrue(win.radios["balanced"].isChecked())
 
     def test_speed_choice_changes_result(self):

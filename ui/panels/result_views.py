@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from core import scope, shape_rules, studio_ui
+from core import i18n, scope, shape_rules, studio_ui
 from ui.widgets.no_wheel_combo import NoWheelComboBox
 from ui.widgets.tree_tones import set_tone
 
@@ -207,8 +207,9 @@ class ResultViewsMixin:
             # 搜索不只认参数名/键名：分组名（「支撑」「热床与风速」）和 Studio 位置
             # 也一起匹配，否则用户搜「支撑」找不到那几条名字里没写支撑的键。
             if kw:
-                hay = " ".join((row.label, row.key, row.group_label, spot.path,
-                                spot.search_hint)).lower()
+                hay = " ".join((row.label, i18n.label(row.key, row.label), row.key,
+                                row.group_label, i18n.group_label(row.group, row.group_label),
+                                spot.path, spot.search_hint)).lower()
                 if kw not in hay:
                     continue
             if scope_filter == scope.PROCESS and row.scope != scope.PROCESS:
@@ -217,7 +218,8 @@ class ResultViewsMixin:
                 continue
             parent = groups.get(row.group)
             if parent is None:
-                parent = QTreeWidgetItem([row.group_label, "", "", "", "", "", ""])
+                parent = QTreeWidgetItem([i18n.group_label(row.group, row.group_label),
+                                         "", "", "", "", "", ""])
                 f = parent.font(0)
                 f.setBold(True)
                 parent.setFont(0, f)
@@ -228,9 +230,10 @@ class ResultViewsMixin:
             reason = row.reason if row.changed else ""
             if write == "否" and not reason:
                 reason = "目标机型/耗材下该参数不该动"
-            item = QTreeWidgetItem([row.label, spot.short_path,
-                                     scope.SCOPE_LABEL.get(row.scope, row.scope),
-                                     row.old_display, row.new_display, write, reason])
+            item = QTreeWidgetItem([i18n.label(row.key, row.label), spot.short_path,
+                                     i18n.tr(scope.SCOPE_LABEL.get(row.scope, row.scope)),
+                                     i18n.tr(row.old_display),
+                                     i18n.tr(row.new_display), write, reason])
             set_tone(item, 2, "text_secondary" if row.scope == scope.PROCESS else "warn")
             if row.changed:
                 set_tone(item, 4, "ok")
@@ -452,7 +455,8 @@ class ResultViewsMixin:
             return
         for det in details:
             item = QTreeWidgetItem([
-                f"件{det['index'] + 1}", det["summary"], det["proto_label"],
+                i18n.tr(f"件{det['index'] + 1}"), i18n.tr(det["summary"]),
+            i18n.tr(det["proto_label"]),
                 det["why"], det["ops"] or "—"])
             item.setToolTip(3, det["why"])
             item.setToolTip(4, det["ops"])

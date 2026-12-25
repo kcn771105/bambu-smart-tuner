@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QHeaderView, QLabel, QMessag
                                QPushButton, QSizePolicy, QSplitter, QTextBrowser, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from core import coverage, schema, scope
+from core import coverage, i18n, schema, scope
 from ui import style
 
 
@@ -98,8 +98,8 @@ class CoveragePageMixin:
             per_group[s.group] = per_group.get(s.group, 0) + 1
             parent = groups.get(s.group)
             if parent is None:
-                parent = QTreeWidgetItem([s.group_label, "", "", "", ""])
-                parent.setToolTip(0, s.group_label)
+                parent = QTreeWidgetItem([i18n.group_label(s.group, s.group_label), "", "", "", ""])
+                parent.setToolTip(0, i18n.group_label(s.group, s.group_label))
                 f = parent.font(0)
                 f.setBold(True)
                 parent.setFont(0, f)
@@ -110,12 +110,14 @@ class CoveragePageMixin:
             else:
                 stored = "是" if key in project_keys else "否（只给推荐值）"
             sc = scope.scope_of(key)
-            item = QTreeWidgetItem([scope.SCOPE_LABEL.get(sc, sc), s.group_label, s.label, key, stored])
+            item = QTreeWidgetItem([i18n.tr(scope.SCOPE_LABEL.get(sc, sc)),
+                                     i18n.group_label(s.group, s.group_label),
+                                     i18n.label(key, s.label), key, stored])
             for column in range(item.columnCount()):
                 item.setToolTip(column, item.text(column))
             if sc != scope.PROCESS:
                 item.setForeground(0, warning)
-                item.setToolTip(0, scope.SCOPE_NOTE.get(sc, ""))
+                item.setToolTip(0, i18n.tr(scope.SCOPE_NOTE.get(sc, "")))
             if project_keys is not None and key not in project_keys:
                 item.setForeground(4, warning)
             parent.addChild(item)

@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core import i18n
 from ui import style
 
 
@@ -139,7 +140,7 @@ class LogDrawer(QFrame):
 
     @staticmethod
     def _insert_entry(cursor, entry, tokens) -> None:
-        time, text, level = entry[0], entry[1], entry[2]
+        time, text, level = entry[0], i18n.tr(entry[1]), entry[2]
         stamp = QTextCharFormat()
         stamp.setForeground(QColor(tokens["text_secondary"]))
         content = QTextCharFormat()

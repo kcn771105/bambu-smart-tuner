@@ -321,3 +321,31 @@ LIMITATIONS = [
     "极端模型（大量桥接、螺旋花瓶模式、多材料混打）只能给到方向性建议。",
     "同步到的自定义耗材若父预设缺失（Bambu Studio 装在非默认路径），会退化到按族基线处理并在列表里标 ⚠。",
 ]
+
+# 英文界面用同一份限制清单的英文版：内容与中文一一对应，不追求逐字直译。
+LIMITATIONS_EN = [
+    "Only `Metadata/project_settings.config` inside the 3mf is changed; geometry and per-object "
+    "overrides (model_settings.config) are untouched.",
+    "Nozzle and bed temperatures are derived from filament × plate × room temperature and written "
+    "into the filament slot (since v1.2); chamber temperature and pressure advance still follow the "
+    "filament preset.",
+    "Bed/fan parameters live in the filament slot and are derived from the first filament only; for "
+    "multi-filament projects, re-import each filament separately.",
+    "Manual edits in Bambu Studio's project settings can override this tuning — slice right after "
+    "tuning instead of editing settings again.",
+    "Some parameters (friction compensation, support style, auxiliary fan, …) exist only in newer "
+    "Studio versions; when the key is absent the app recommends but does not write it.",
+    "Print time is a relative exponent estimate (±3%), not an exact value; trust the slice result in "
+    "Bambu Studio.",
+    "Multi-filament / multi-nozzle projects are computed from the first filament and first nozzle only.",
+    "P2-series hardware limits come from Bambu Studio's machine presets; firmware differences may "
+    "shift the real limits.",
+    ".gcode.3mf (already sliced) is not supported: it carries no full project settings — save the "
+    "project again from Studio.",
+    "Custom filament sync only reads Bambu Studio / OrcaSlicer user presets; it never writes them back.",
+    "Shape adaptation uses geometric statistics (bounding box, volume, surface area, overhang share) "
+    "rather than per-layer simulation; extreme models (heavy bridging, vase mode, mixed materials) "
+    "only get directional advice.",
+    "If a synced custom filament's parent preset is missing (Studio installed in a non-default path), "
+    "it falls back to the family baseline and is flagged ⚠ in the list.",
+]

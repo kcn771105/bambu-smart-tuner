@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QToolButton, QVBoxLayout,
 )
 
-from core import community
+from core import community, i18n
 from ui import style
 
 
@@ -99,6 +99,13 @@ def _icon(name: str, color: str, size: int) -> QIcon:
         path.moveTo(16, 8)
         path.cubicTo(23, 6, 23, 15, 16, 14)
         line(3, 20, 18, 20)
+    elif name == "globe":
+        path.addEllipse(QRectF(3, 3, 18, 18))
+        path.moveTo(12, 3)
+        path.cubicTo(6.5, 6, 6.5, 18, 12, 21)
+        path.cubicTo(17.5, 18, 17.5, 6, 12, 3)
+        line(3.6, 9, 20.4, 9)
+        line(3.6, 15, 20.4, 15)
     painter.drawPath(path)
     painter.end()
     pixmap.setDevicePixelRatio(2.0)
@@ -126,6 +133,7 @@ class NavRail(QFrame):
     zoom_requested = Signal(float)
     donate_requested = Signal()
     link_requested = Signal(str)
+    language_requested = Signal(str)
 
     def __init__(self, logo_path, parent=None, *, pages=None):
         super().__init__(parent)
@@ -201,10 +209,38 @@ class NavRail(QFrame):
                 action.setEnabled(False)
         self.btn_links.setMenu(link_menu)
         self._tools_layout.addWidget(self.btn_links, alignment=Qt.AlignmentFlag.AlignHCenter)
+        self.btn_language = self._button("railTool", "切换语言（中文 / English）")
+        self.btn_language.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._language_menu = QMenu(self.btn_language)
+        self._language_actions = {}
+        for tag in i18n.LANGUAGES:
+            action = self._language_menu.addAction(i18n.LANGUAGE_NAMES[tag])
+            action.setCheckable(True)
+            action.triggered.connect(
+                lambda _checked=False, code=tag: self.language_requested.emit(code))
+            self._language_actions[tag] = action
+        self.btn_language.setMenu(self._language_menu)
+        self._tools_layout.addWidget(self.btn_language, alignment=Qt.AlignmentFlag.AlignHCenter)
+        self.set_language(i18n.language())
         self.refresh("light", 1.0)
 
     def set_header_height(self, height: int) -> None:
         self._logo_slot.setFixedHeight(height)
+
+    def set_language(self, tag: str) -> None:
+        """勾选当前语言，并让按钮悬停提示跟着语言走。"""
+        current = i18n.normalize(tag)
+        for code, action in self._language_actions.items():
+            action.setChecked(code == current)
+        i18n.set_language(current)
+        title = i18n.tr("切换语言（中文 / English）")
+        self.btn_language.setToolTip(title)
+        self.btn_language.setAccessibleName(title)
+        # 页面按钮只有图标和悬停提示，提示也要跟着换。
+        for button, (_, _, page_title) in zip(self.buttons, self._pages):
+            translated = i18n.tr(page_title)
+            button.setToolTip(translated)
+            button.setAccessibleName(translated)
 
     @staticmethod
     def _divider(name: str) -> QFrame:
@@ -248,13 +284,15 @@ class NavRail(QFrame):
         self._tool_divider.setFixedWidth(tool_height)
         self.btn_theme.setIcon(_icon("sun" if theme == "dark" else "moon",
                                      colors["rail_tool"], tool_side))
-        title = "切换至浅色主题" if theme == "dark" else "切换至深色主题"
+        title = i18n.tr("切换至浅色主题" if theme == "dark" else "切换至深色主题")
         self.btn_theme.setToolTip(title)
         self.btn_theme.setAccessibleName(title)
         self.btn_zoom.setIcon(_icon("zoom", colors["rail_tool"], tool_side))
         self.btn_donate.setIcon(_icon("cup", colors["rail_tool"], tool_side))
         self.btn_links.setIcon(_icon("link", colors["rail_tool"], tool_side))
-        for tool in (self.btn_theme, self.btn_zoom, self.btn_donate, self.btn_links):
+        self.btn_language.setIcon(_icon("globe", colors["rail_tool"], tool_side))
+        for tool in (self.btn_theme, self.btn_zoom, self.btn_donate, self.btn_links,
+                     self.btn_language):
             tool.ensurePolished()
             tool.setFixedSize(button_width, tool_height)
             tool.setIconSize(QSize(tool_side, tool_side))
@@ -272,8 +310,8 @@ class NavRail(QFrame):
         spacing = round(4 * zoom)
         tool_height = round(34 * zoom)
         header = self._logo_slot.height() or round(40 * zoom)
-        # 工具区：1px 分隔线 + 4 个按钮 + 4 个间隙 + 12px 下边距
-        tools_block = 1 + 4 * tool_height + 4 * spacing + round(12 * zoom)
+        # 工具区：1px 分隔线 + 5 个按钮 + 5 个间隙 + 12px 下边距
+        tools_block = 1 + 5 * tool_height + 5 * spacing + round(12 * zoom)
         # 页面区：8px 上边距 + N 个按钮 + (N-1) 个间隙；再留 4px 余量吸收取整误差
         budget = (self.height() - header - tools_block - round(8 * zoom)
                   - 3 * spacing - round(4 * zoom))

@@ -39,6 +39,8 @@ datas = [
     (str(RULES / "BambuRules.json"), "rules"),
     # Studio 参数位置对照表（「改了我找不到」用）
     (str(ROOT / "data" / "studio_ui.json"), "data"),
+    # 英文界面词条（参数名 / 分组 / 界面文案）
+    (str(ROOT / "data" / "i18n_en.json"), "data"),
     (str(ASSETS / "app.png"), "assets"),
     (str(ASSETS / "checkbox-check.svg"), "assets"),
     # 投喂作者的收款码

@@ -59,7 +59,33 @@ def _fatal(title: str, detail: str) -> None:
         print(detail, file=sys.stderr)
 
 
+def parse_args(argv: list[str]) -> tuple[str, list[str]]:
+    """拆出 --lang zh|en，剩下的当作要打开的文件 / 自检开关。
+
+    返回 (语言代码, 其余参数)；语言留空表示用默认（环境变量或中文）。
+    """
+    language = ""
+    rest: list[str] = []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--lang" and i + 1 < len(argv):
+            language = argv[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--lang="):
+            language = arg.split("=", 1)[1]
+            i += 1
+            continue
+        rest.append(arg)
+        i += 1
+    return language, rest
+
+
 def main() -> int:
+    # --lang zh|en 指定界面语言（也可以设环境变量 BST_LANG）；它不参与「打开哪个文件」的判断。
+    language, rest = parse_args(list(sys.argv[1:]))
+
     # --version / --check-imports 输出统一用 UTF-8 字节，避免依赖系统代码页
     # （GitHub Actions 的 en-US runner 默认 cp1252，GBK 后缀会被解成乱码导致自检失败）。
     if any(arg in ("--version", "--check-imports") for arg in sys.argv[1:]):
@@ -69,10 +95,10 @@ def main() -> int:
                     stream.reconfigure(encoding="utf-8")
                 except (ValueError, OSError):
                     pass
-    if sys.argv[1:] == ["--version"]:
+    if rest == ["--version"]:
         _write_check_result(app_version_text())
         return 0
-    if sys.argv[1:] == ["--check-imports"]:
+    if rest == ["--check-imports"]:
         try:
             import email.parser
             import http.client
@@ -124,6 +150,9 @@ def main() -> int:
     app.setApplicationVersion(version_label())
     app.setOrganizationName("Bambu Smart Tuner")
 
+    from core import i18n
+    i18n.set_language(language or i18n.default_language())
+
     from ui import icon as app_icon
     from ui import style
     style.apply_theme(app)
@@ -141,8 +170,8 @@ def main() -> int:
     win = MainWindow(engine, rules_path=rules_engine.default_rules_path())
     win.show()
 
-    if len(sys.argv) > 1:
-        p = Path(sys.argv[1])
+    if rest:
+        p = Path(rest[0])
         if p.exists():
             win.load_file(p)
 
