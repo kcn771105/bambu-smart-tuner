@@ -13,7 +13,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QLabel,
                                QVBoxLayout)
 
-from core import preset_names
+from core import i18n, preset_names
 from ui.widgets.no_wheel_combo import NoWheelComboBox
 
 #: 自动挑耗材时给的类型清单（Bambu/Orca 常见族，按使用频率排）。
@@ -73,11 +73,11 @@ class SliceImportDialog(QDialog):
         for key, label in printer_choices:
             preset = studio_machine_name(label)
             if preset:
-                self.cmb_printer.addItem(f"{preset}（Studio 预设）", preset)
+                self.cmb_printer.addItem(i18n.tr("{}（Studio 预设）").format(preset), preset)
             else:
                 # 本机 Studio 没装这台机器的预设（常见于新版机器 + 旧版 Studio）：
                 # 仍然允许选，切片时按规则库的床尺寸/上限拼一份能切的配置。
-                self.cmb_printer.addItem(f"{label}（本机未装：按规则库切片）", key)
+                self.cmb_printer.addItem(i18n.tr("{}（本机未装：按规则库切片）").format(label), key)
         if default_printer:
             index = self.cmb_printer.findData(default_printer)
             if index < 0:
@@ -90,18 +90,18 @@ class SliceImportDialog(QDialog):
             if index >= 0:
                 self.cmb_printer.setCurrentIndex(index)
         self.cmb_printer.currentIndexChanged.connect(self._refill_presets)
-        form.addRow("机型 / 喷嘴", self.cmb_printer)
+        form.addRow(i18n.tr("机型 / 喷嘴"), self.cmb_printer)
 
         self.cmb_filament = NoWheelComboBox()
-        form.addRow("耗材预设", self.cmb_filament)
+        form.addRow(i18n.tr("耗材预设"), self.cmb_filament)
 
         self.cmb_type = NoWheelComboBox()
         for item in FILAMENT_TYPES:
-            self.cmb_type.addItem(f"自动挑 {item}", item)
-        form.addRow("耗材类型", self.cmb_type)
+            self.cmb_type.addItem(i18n.tr("自动挑 {}").format(item), item)
+        form.addRow(i18n.tr("耗材类型"), self.cmb_type)
 
         self.cmb_process = NoWheelComboBox()
-        form.addRow("工艺预设", self.cmb_process)
+        form.addRow(i18n.tr("工艺预设"), self.cmb_process)
 
         outer.addLayout(form)
         hint = QLabel(
@@ -127,12 +127,12 @@ class SliceImportDialog(QDialog):
     def _refill_presets(self) -> None:
         machine = self._machine()
         self.cmb_filament.clear()
-        self.cmb_filament.addItem("自动挑（按耗材类型）", "")
+        self.cmb_filament.addItem(i18n.tr("自动挑（按耗材类型）"), "")
         for entry in self._filament_index:
             if _compat_with(entry, machine):
                 self.cmb_filament.addItem(entry.get("name", ""), entry.get("name", ""))
         self.cmb_process.clear()
-        self.cmb_process.addItem("自动挑（同机型默认工艺）", "")
+        self.cmb_process.addItem(i18n.tr("自动挑（同机型默认工艺）"), "")
         for entry in self._process_index:
             if _compat_with(entry, machine):
                 self.cmb_process.addItem(entry.get("name", ""), entry.get("name", ""))
