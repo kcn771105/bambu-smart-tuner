@@ -12,7 +12,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from core import (
-    detector, filament_check, filament_write, hardware, machine_sync, model_analysis,
+    detector, filament_check, filament_sync, filament_write, hardware, machine_sync, model_analysis,
     preset_diff, preset_names, report, safety, scope, slice_check, threemf,
 )
 from ui.panels.config_panel import refresh_config_panel
@@ -374,6 +374,30 @@ class ProjectWorkflowMixin:
         self._busy(True)
         try:
             fp_before = safety.fingerprint()
+            # v1.5：先把界面里选的耗材写进耗材页（材质 / 预设名 / 耗材编号 + 这支预设的
+            # 真实参数），再写引擎的优化值。以前的版本漏了这一步，界面切到 PETG 另存出来
+            # 的 3mf 里 filament_type 还是 PLA —— 用户重开看到的就是「还是原来的耗材」。
+            # 顺序不能反：预设给的是这支料的规格，引擎给的是这台机器上的调优，后者最后落。
+            fsync = filament_sync.plan(
+                self.project.settings,
+                family=self._current_filament(),
+                preset=self._current_custom(),
+                mode=self._current_fil_mode(),
+                machine=self._current_printer_psid(),
+                slots=self._filament_slots())
+            if fsync.blocking:
+                # 例如「耗材页写入模式」是不改耗材页，而界面上已经换了料：
+                # 这时候存下去 = 重复用户报的那个坑，必须先问一句。
+                answer = QMessageBox.question(
+                    self, "耗材页要怎么写",
+                    "\n\n".join(fsync.warnings) + "\n\n仍然按现在的方式另存吗？")
+                if answer != QMessageBox.StandardButton.Yes:
+                    self._log("已取消另存：耗材页写入方式和界面选择不一致。", "warn")
+                    return
+            filament_identity_written = 0
+            if fsync.ops:
+                fsv, _fsk = self.project.apply(fsync.ops, allow_missing=fsync.allow)
+                filament_identity_written = len(fsv)
             written, skipped = self.project.apply(
                 self.result.write_values, allow_missing=self.result.allow_missing)
             # v1.2：同步机器页（机型/工艺前缀/板面尺寸/机器上限）。
@@ -410,7 +434,7 @@ class ProjectWorkflowMixin:
             diff_info = preset_diff.apply_to_project(
                 self.project,
                 also=(list(self.result.write_values.keys()) + list(mp.ops.keys())
-                      + list(fp.ops.keys())))
+                      + list(fp.ops.keys()) + list(fsync.ops.keys())))
             # 工艺档名默认不动（用户要求只改工艺参数）；
             # 只有在勾选「标为自定义」时才改这一行元数据
             renamed = ""
@@ -418,13 +442,14 @@ class ProjectWorkflowMixin:
                 renamed = self.project.mark_custom_process()
             out = self.project.save_as(target)
             # 保存后自检：重新打开新 3mf，核对写进去的值 == UI 里显示的值
-            expected = dict(self.result.write_values)
-            for k, v in fp.ops.items():
-                expected.setdefault(k, v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
-                                    if isinstance(v, (list, dict)) else str(v))
-            for k, v in mp.ops.items():
-                expected.setdefault(k, v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
-                                    if isinstance(v, (list, dict)) else str(v))
+            # 期望值按「后写的覆盖先写的」叠：耗材身份 → 引擎 → 机器页 → 耗材另存，
+            # 与实际写入顺序一致，否则同名键会拿被覆盖的旧值去比。
+            expected: dict[str, str] = {}
+            for source in (fsync.ops, self.result.write_values, mp.ops, fp.ops):
+                for k, v in source.items():
+                    if isinstance(v, (list, dict)):
+                        v = json.dumps(v, ensure_ascii=False)
+                    expected[k] = v
             problems = safety.self_check(out, expected)
             fp_changed = safety.diff_fingerprint(fp_before, safety.fingerprint())
         except threemf.ThreeMfError as exc:
@@ -446,6 +471,12 @@ class ProjectWorkflowMixin:
         # 不会把已经优化过的值当成新原值再降一遍。
         self.original_settings = dict(self.project.settings)
         self._log(f"已写入 {len(written)} 项工艺参数，跳过 {len(skipped)} 项（工程里无此键）。", "ok")
+        if filament_identity_written:
+            self._log(fsync.summary() + "。", "ok")
+            for n in fsync.notes:
+                self._log("· " + n)
+            for w in fsync.warnings:
+                self._log("注意｜" + w, "warn")
         if machine_written:
             self._log(f"已同步机器页 {machine_written} 项（机型 / 板面尺寸 / 机器上限）。", "ok")
         for n in mp.notes:
@@ -482,9 +513,14 @@ class ProjectWorkflowMixin:
         else:
             self._log("预设隔离检查通过：Bambu Studio 的耗材/工艺/机型预设一个都没动。", "ok")
         self._log(f"输出：{out}", "ok")
+        filament_line = ""
+        if fsync.family and fsync.family != fsync.from_family:
+            filament_line = (f"耗材页：{fsync.from_family or '空'} → {fsync.family}"
+                             + (f"（预设「{fsync.preset_name}」）" if fsync.preset_name else "")
+                             + "\n")
         QMessageBox.information(
             self, "保存成功",
-            f"已另存：\n{out}\n\n写入 {len(written)} 项参数。\n"
+            f"已另存：\n{out}\n\n{filament_line}写入 {len(written)} 项参数。\n"
             "用 Bambu Studio 打开这个新文件，直接切片即可。\n"
             "原工程文件没有被修改。")
 

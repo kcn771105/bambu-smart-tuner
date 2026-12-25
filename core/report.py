@@ -178,7 +178,8 @@ def build_markdown(project_path: str, det: Detection, result: OptResult,
              "new": "**新建一份耗材**：参数照常写入，同时把 `filament_settings_id` 换成"
                     "「原名 + 优化」。Studio 打开会显示成一份改过但未保存的耗材，"
                     "在耗材列表里点「保存」就多出一份新的，你原来的预设不会被改。",
-             }.get(fmode, "**写进当前耗材**：在你自己那份耗材上改。"))
+             }.get(fmode, "**写进当前耗材**：在你自己那份耗材上改，"
+                          "耗材类型 / 预设名 / 耗材编号 / 厂商与这支预设的参数一起写进文件。"))
         add("")
         if fnote:
             add(f"- {fnote}")

@@ -19,7 +19,8 @@ from pathlib import Path
 if __package__ in (None, ""):                       # 允许 python cli.py 直接跑
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core import (bambu_profiles, detector, filament_write, hardware, machine_sync,  # noqa: E402
+from core import (bambu_profiles, detector, filament_sync, filament_write, hardware,  # noqa: E402
+                  machine_sync,
                   model_analysis, preset_diff, report, rules_engine, schema,
                   slice_check, studio_env, thermal, threemf)
 
@@ -163,6 +164,18 @@ def _save_result(proj, det, res, a, rules, *, target=None):
     单文件 optimize 和批量 batch 必须走同一条保存流水线；此前 batch 只写了
     优化值，漏掉机型同步和 --filament-mode new，参数在命令行里看似接受却无效。
     """
+    # 先把界面/命令行选的耗材写进耗材页（身份键 + 预设真实参数），再写优化值：
+    # 预设给的是这支料的规格，引擎给的是这台机器上的调优，后者必须最后落。
+    custom = str(getattr(a, "custom_filament", "") or "").strip()
+    fsync = filament_sync.plan(
+        proj.settings,
+        family="" if custom else (getattr(a, "filament", None) or det.filament_key),
+        preset_name=custom,
+        mode=getattr(a, "filament_mode", "file"),
+        machine=filament_sync.machine_of(proj.settings),
+        slots=_filament_slots(proj.settings))
+    if fsync.ops:
+        proj.apply(fsync.ops, allow_missing=fsync.allow)
     written, skipped = proj.apply(res.write_values, allow_missing=res.allow_missing)
     # v1.2：机型和界面不一致时同步机器页，否则 Studio 打开会按旧机型覆盖回来
     mp = machine_sync.plan(rules, printer_key=det.printer_key if a.printer is None else a.printer,
@@ -184,10 +197,10 @@ def _save_result(proj, det, res, a, rules, *, target=None):
         proj.apply(fp.ops, allow_missing=frozenset({"filament_settings_id"}))
     preset_diff.apply_to_project(
         proj, also=(list(res.write_values.keys()) + list(mp.ops.keys())
-                    + list(fp.ops.keys())))
+                    + list(fp.ops.keys()) + list(fsync.ops.keys())))
     out = proj.save_as(target) if target else proj.save_copy()
     return {"written": written, "skipped": skipped, "machine": mp,
-            "filament": fp, "out": out}
+            "filament": fp, "filament_sync": fsync, "out": out}
 
 
 def cmd_optimize(a) -> int:
@@ -207,6 +220,13 @@ def cmd_optimize(a) -> int:
     saved = _save_result(proj, det, res, a, rules, target=a.out)
     written, skipped, mp, fp, out = (saved["written"], saved["skipped"],
                                      saved["machine"], saved["filament"], saved["out"])
+    fsync = saved["filament_sync"]
+    if fsync.changed:
+        print(f"耗材身份  : {fsync.summary()}")
+        for n in fsync.notes:
+            print(f"  · {n}")
+        for w in fsync.warnings:
+            print(f"  ⚠ {w}")
     for n in mp.notes:
         print(f"机型同步  : {n}")
     for w in mp.warnings:
@@ -270,7 +290,10 @@ def cmd_batch(a) -> int:
                 report.rows_to_csv(res.rows, md_name.with_suffix(".csv"))
             saved = _save_result(proj, det, res, a, rules, target=target)
             mp, fp = saved["machine"], saved["filament"]
+            fsync = saved["filament_sync"]
             extra = ""
+            if fsync.family and fsync.family != fsync.from_family:
+                extra += f"  耗材页→{fsync.family}"
             if fp.ops:
                 extra += f"  耗材→{fp.name}"
             if mp.changed:
