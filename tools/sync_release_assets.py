@@ -5,9 +5,14 @@ GitHub Actions 在云端 runner 上打包，产物只上传到 GitHub Release，
 
     python -X utf8 tools\\sync_release_assets.py
     python -X utf8 tools\\sync_release_assets.py --tag v1.4.2
+    python -X utf8 tools\\sync_release_assets.py --tag v1.7.0 --wait 600
 
 默认同步全部未删除的 Release（含预发布）；已存在且 SHA-256 一致的文件不会重下。
 每个资产都按 GitHub API 返回的 ``digest`` 校验，清单里的文件也会再校验一次。
+
+``--wait`` 用于「push 完 tag 立刻跑」：CI 在云端打包要几分钟，先等 Release 出来
+（期间每 10 秒查一次），再同步，省掉手动刷新的那一步。**每次发版最后都要跑一次
+本脚本，让 release/ 目录里始终留着一份可回滚的本机归档。**
 """
 from __future__ import annotations
 
@@ -15,6 +20,7 @@ import argparse
 import hashlib
 import re
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -102,6 +108,41 @@ def _release_pages(session, repo: str, headers: dict[str, str]) -> list[dict]:
     return releases
 
 
+def wait_for_tags(
+    session, repo: str, headers: dict[str, str], tags: list[str], timeout: float
+) -> bool:
+    """等这些 tag 的 Release 出现在 GitHub 上（资产还没传完也没关系，下载时再判）。
+
+    刚 push 完 tag 时 Release 往往还不存在；这里只是把「等 CI 打包」这一步自动化，
+    免得人工反复刷新页面。超时返回 False，由调用方决定是否失败退出。
+    """
+    pending = set(tags)
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while pending:
+        for tag in list(pending):
+            response = session.get(
+                f"{API}/repos/{repo}/releases/tags/{tag}", headers=headers, timeout=30
+            )
+            if response.status_code == 200:
+                pending.discard(tag)
+                print(f"Release 已出现：{tag}")
+            elif response.status_code != 404:
+                raise RuntimeError(
+                    f"查询 Release 失败 HTTP {response.status_code}: {response.text[:200]}"
+                )
+        if not pending:
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        print(
+            f"等待 CI 打包：{', '.join(sorted(pending))}"
+            f"（每 10 秒查一次，最多再等 {int(remaining)} 秒）"
+        )
+        time.sleep(min(10.0, remaining))
+    return True
+
+
 def _expected_digest(asset: dict) -> str | None:
     digest = str(asset.get("digest") or "")
     if digest.startswith("sha256:"):
@@ -171,6 +212,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="把 GitHub Release 资产镜像到本机 release 目录")
     parser.add_argument("--repo", default=DEFAULT_REPO, help="GitHub 仓库 owner/name")
     parser.add_argument("--tag", action="append", help="只同步指定 tag；可重复")
+    parser.add_argument(
+        "--wait",
+        type=float,
+        default=0.0,
+        metavar="秒",
+        help="先等这些 tag 的 Release 出现（配合 --tag 用在 push 完 tag 之后），0=不等",
+    )
     parser.add_argument("--output", type=Path, default=ROOT / "release", help="归档目录")
     args = parser.parse_args(argv)
 
@@ -180,6 +228,20 @@ def main(argv: list[str] | None = None) -> int:
     headers = _headers(load_token())
     outdir = args.output.resolve()
     outdir.mkdir(parents=True, exist_ok=True)
+
+    if args.wait and args.tag:
+        try:
+            ready = wait_for_tags(session, args.repo, headers, list(args.tag), args.wait)
+        except Exception as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        if not ready:
+            print(
+                f"ERROR: 等了 {args.wait:.0f} 秒还没看到这些 Release：{', '.join(args.tag)}"
+                "\n（CI 可能还在跑或失败了；去 Actions 看一眼，再重跑本脚本即可）",
+                file=sys.stderr,
+            )
+            return 1
 
     try:
         releases = _release_pages(session, args.repo, headers)
