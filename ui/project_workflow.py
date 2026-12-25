@@ -9,12 +9,13 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QFileDialog, QMessageBox
+from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
 
 from core import (
     detector, filament_check, filament_sync, filament_write, hardware, machine_sync, model_analysis,
-    preset_diff, preset_names, report, safety, scope, slice_check, threemf,
+    preset_diff, preset_names, report, safety, scope, slice_check, studio_import, threemf,
 )
+from ui.import_dialog import SliceImportDialog
 from ui.panels.config_panel import refresh_config_panel
 
 
@@ -45,6 +46,31 @@ class _SliceWorker(QThread):
         self.done.emit(res)
 
 
+class _ImportSliceWorker(QThread):
+    """模型 3mf → Studio 自动切片导出，整段在后台跑；界面只跟着日志走。"""
+
+    progress = Signal(str)
+    done = Signal(object)
+
+    def __init__(self, path: str, choices: dict, out_dir: str = "", parent=None):
+        super().__init__(parent)
+        self._path = path
+        self._choices = dict(choices or {})
+        self._out_dir = out_dir
+
+    def run(self):
+        try:
+            res = studio_import.import_for_tuning(
+                self._path, out_dir=self._out_dir or None,
+                progress=lambda msg: self.progress.emit(str(msg)),
+                **self._choices)
+        except studio_import.StudioImportError as exc:
+            res = exc
+        except Exception as exc:                      # noqa: BLE001 - 交给界面显示
+            res = studio_import.StudioImportError(f"切片导入异常：{exc}")
+        self.done.emit(res)
+
+
 class ProjectWorkflowMixin:
     def on_load_clicked(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -63,6 +89,11 @@ class ProjectWorkflowMixin:
         self._busy(True)
         try:
             proj = threemf.ThreeMfProject.load(path)
+        except threemf.MissingProjectSettings as exc:
+            self._busy(False)
+            self._log(f"「{Path(path).name}」里没有工程配置：这是模型文件，要先切片。", "warn")
+            self._offer_slice_import(str(path), exc)
+            return
         except threemf.ThreeMfError as exc:
             self._busy(False)
             self._log(f"加载失败：{exc}", "err")
@@ -362,6 +393,62 @@ class ProjectWorkflowMixin:
             self._render_slice(res)
         except Exception:
             self._log("注意｜切片核对结果渲染失败：" + traceback.format_exc(), "err")
+
+    # ================================================================ 切片导入（模型 3mf）
+    def _offer_slice_import(self, path: str, exc: Exception) -> None:
+        """文件是模型、不是工程：问一句，再交给 Bambu Studio 自动切片导出。"""
+        if getattr(self, "_import_worker", None) is not None:
+            self._log("上一份切片导入还在跑，等它结束再试。", "warn")
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("需要先切片")
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText(f"「{Path(path).name}」是模型文件，不是 Bambu Studio 工程。")
+        box.setInformativeText(
+            "软件可以调本机 Bambu Studio 自动切片、导出工程，再回来调参——不开窗口，"
+            "通常几秒到一分钟。\n\n想手动做的话：Studio 里打开它 → 文件 → 保存工程（不是导出 G-code）。")
+        yes = box.addButton("自动切片导入", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is not yes:
+            self._log("已取消切片导入。也可以手动在 Studio 里「保存工程」后重新拖进来。")
+            return
+        dialog = SliceImportDialog(path, self.engine.printer_choices(), self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            self._log("已取消切片导入。")
+            return
+        self._import_slice(path, dialog.selections())
+
+    def _import_slice(self, path: str, choices: dict) -> None:
+        self._busy(True)
+        filament = choices.get("filament") or f"自动（{choices.get('filament_type', '')}）"
+        process = choices.get("process") or "自动"
+        self._log(f"切片导入：{Path(path).name}｜机型 {choices.get('printer_settings_id')}"
+                  f"｜耗材 {filament}｜工艺 {process}", "ok")
+        worker = _ImportSliceWorker(path, choices, parent=self)
+        worker.progress.connect(lambda msg: self._log(f"  … {msg}"))
+        worker.done.connect(lambda res: self._on_import_finished(res, path))
+        self._import_worker = worker
+        worker.start()
+
+    def _on_import_finished(self, res, source: str) -> None:
+        self._import_worker = None
+        self._busy(False)
+        if isinstance(res, studio_import.StudioImportError):
+            self._log(f"切片导入失败：{res}", "err")
+            detail = (res.log_tail or "").strip()
+            if detail:
+                self._log("Studio 输出尾部：\n" + detail, "warn")
+            QMessageBox.warning(
+                self, "切片导入失败",
+                str(res) + (f"\n\nStudio 输出：\n{detail[-700:]}" if detail else ""))
+            return
+        for note in res.notes:
+            self._log(f"  · {note}")
+        for warn in res.warnings:
+            self._log(f"  ! {warn}", "warn")
+        self._log(f"切片完成（{res.elapsed:.1f}s），已导出 {Path(res.path).name}，直接载入调参。", "ok")
+        self.load_file(res.path)
 
     def on_save_3mf(self) -> None:
         if not self.project or not self.result:

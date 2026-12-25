@@ -39,6 +39,14 @@ class ThreeMfError(Exception):
     """3mf 文件结构不符合预期时抛出，消息直接可展示给用户。"""
 
 
+class MissingProjectSettings(ThreeMfError):
+    """包里没有 project_settings.config —— 是「模型 3mf」，可以先切片导入。
+
+    单独一个类型，界面才能把这种情况接过去自动处理（见 ``core/studio_import.py``），
+    而不是甩一句「请用 Studio 另存为工程」让用户自己跑一趟。
+    """
+
+
 #: 这些键在 project_settings.config 里必须是数组（不是字符串）。
 #: 原工程缺这几行、我们要补写时，得先把类型登记成数组。
 _ARRAY_KEYS = frozenset({
@@ -106,9 +114,9 @@ class ThreeMfProject:
 
         name = proj._find_settings_name()
         if not name:
-            raise ThreeMfError(
-                "包里没有 Metadata/project_settings.config，说明它不是 Bambu Studio 的工程文件。\n"
-                "请用 Bambu Studio：文件 → 保存工程（或 另存为 .3mf），不要用「导出 G-code」。"
+            raise MissingProjectSettings(
+                "包里没有 Metadata/project_settings.config，说明它是模型文件，不是 Studio 工程。\n"
+                "可以直接用「切片导入」：软件会调本机 Bambu Studio 切片导出，再回来优化。"
             )
         proj.settings_name = name
         raw = proj.entries[name]
