@@ -201,7 +201,10 @@ class TestRealProjectShape(unittest.TestCase):
     def test_temperature_slots_follow_project(self):
         src = ThreeMfProject.load(PROJ)
         slots = len(json.loads(src.settings["filament_type"]))
-        nozzle_before = json.loads(src.settings["nozzle_temperature"])
+        # 作者机工程 3 槽且带温度键；CI 上兜底的是仓库样例（1 槽、无温度键），
+        # 两种形态都要过：槽数不许被写塌，原本没有这个键就写 1 槽。
+        before = (len(json.loads(src.settings["nozzle_temperature"]))
+                  if "nozzle_temperature" in src.settings else 0)
         plan = filament_sync.plan(src.settings, family="PLA", preset_name="我的 PLA",
                                   values={"filament_type": ["PLA"],
                                           "filament_id": "GFA00",
@@ -211,9 +214,8 @@ class TestRealProjectShape(unittest.TestCase):
         out = Path(tempfile.mkdtemp(prefix="bst_3slot_")) / "s.3mf"
         src.save_as(out)
         again = ThreeMfProject.load(out)
-        # 槽位数不许被写塌：工程原本几槽，写回去还是几槽
         self.assertEqual(len(json.loads(again.settings["nozzle_temperature"])),
-                         len(nozzle_before))
+                         max(1, before))
         self.assertEqual(json.loads(again.settings["filament_type"])[0], "PLA")
 
 
