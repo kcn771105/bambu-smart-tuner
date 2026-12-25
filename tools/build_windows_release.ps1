@@ -31,11 +31,19 @@ if ($iscc) {
 } else {
     $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
 }
-$process = Start-Process -FilePath $compiler -ArgumentList "/DMyAppVersion=$version", 'installer\BambuSmartTuner.iss' -Wait -PassThru -NoNewWindow
-if ($process.ExitCode -ne 0) { throw "ISCC failed with exit code $($process.ExitCode)." }
+if (Test-Path -LiteralPath $compiler -PathType Leaf) {
+    $process = Start-Process -FilePath $compiler -ArgumentList "/DMyAppVersion=$version", 'installer\BambuSmartTuner.iss' -Wait -PassThru -NoNewWindow
+    if ($process.ExitCode -ne 0) { throw "ISCC failed with exit code $($process.ExitCode)." }
+} else {
+    Write-Warning '未找到 Inno Setup 6 的 ISCC.exe：本机只打便携版 zip，安装包交给 CI（Windows Release）出。'
+}
 
- .\pack_release.ps1 -Version $version -Edition free -IncludeChecksums
-foreach ($asset in @("BambuSmartTuner-Setup-v$version-win64.exe", "BambuSmartTuner-v$version-win64.zip", 'SHA256SUMS.txt')) {
+.\pack_release.ps1 -Version $version -Edition free -IncludeChecksums
+$assets = @("BambuSmartTuner-v$version-win64.zip", 'SHA256SUMS.txt')
+if (Test-Path -LiteralPath $compiler -PathType Leaf) {
+    $assets = @("BambuSmartTuner-Setup-v$version-win64.exe") + $assets
+}
+foreach ($asset in $assets) {
     if (-not (Test-Path -LiteralPath "release\$asset" -PathType Leaf)) {
         throw "Missing Windows release asset: $asset"
     }

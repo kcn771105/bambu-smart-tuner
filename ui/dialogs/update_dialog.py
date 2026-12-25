@@ -9,11 +9,12 @@ from PySide6.QtCore import QProcess, QSettings, QStandardPaths, Qt, QThread, QUr
 from PySide6.QtGui import QDesktopServices, QTextDocument
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QProgressBar,
-    QPushButton, QRadioButton, QTextBrowser, QVBoxLayout,
+    QPushButton, QRadioButton, QScrollArea, QTextBrowser, QVBoxLayout, QWidget,
 )
 
-from core import updater
+from core import i18n, updater
 from core.version import UPDATE_BRANCH, UPDATE_REPO, display_name, version_label
+from ui.widgets.collapsible import CollapsibleSection
 
 
 def _file_identity(path: Path) -> tuple[int, ...] | None:
@@ -38,6 +39,25 @@ class UpdateCheckWorker(QThread):
                 etag=self.etag, cancelled=self.isInterruptionRequested)
         except updater.UpdateCancelled:
             pass
+
+
+class UpdateHistoryWorker(QThread):
+    """Reads the notes of the earlier releases, newest first."""
+
+    def __init__(self, exclude_tag: str, parent=None):
+        super().__init__(parent)
+        self.exclude_tag = exclude_tag
+        self.notes: list[updater.ReleaseNote] = []
+        self.error = ""
+
+    def run(self) -> None:
+        try:
+            self.notes = updater.fetch_release_history(
+                exclude_tag=self.exclude_tag, cancelled=self.isInterruptionRequested)
+        except updater.UpdateCancelled:
+            pass
+        except updater.UpdateError as exc:
+            self.error = str(exc)
 
 
 class UpdateDownloadWorker(QThread):
@@ -90,6 +110,15 @@ def _asset_label(title: str, asset: updater.ReleaseAsset | None) -> str:
     return f"{title} · {asset.size / (1024 * 1024):.1f} MB" if asset.size else title
 
 
+def _markdown(text: str) -> str:
+    return text.strip() or "此版本未附发行说明。"
+
+
+def _markdown_flags() -> QTextDocument.MarkdownFeature:
+    return (QTextDocument.MarkdownFeature.MarkdownDialectGitHub
+            | QTextDocument.MarkdownFeature.MarkdownNoHTML)
+
+
 class UpdateDialog(QDialog):
     ignored = Signal(str)
     installer_started = Signal()
@@ -99,6 +128,8 @@ class UpdateDialog(QDialog):
         self.release = release
         self._settings = settings
         self._worker: UpdateDownloadWorker | None = None
+        self._history_worker: UpdateHistoryWorker | None = None
+        self._history_state = "idle"
         self._verified_path: Path | None = None
         self._verified_identity: tuple[int, ...] | None = None
         self.setObjectName("updateDialog")
@@ -127,11 +158,30 @@ class UpdateDialog(QDialog):
         self.notes.setAccessibleName("发行说明")
         self.notes.setOpenLinks(False)
         self.notes.setOpenExternalLinks(False)
-        self.notes.document().setMarkdown(
-            release.body.strip() or "此版本未附发行说明。",
-            QTextDocument.MarkdownFeature.MarkdownDialectGitHub
-            | QTextDocument.MarkdownFeature.MarkdownNoHTML)
+        self.notes.document().setMarkdown(_markdown(release.body), _markdown_flags())
+        self.notes.setMinimumHeight(120)
         layout.addWidget(self.notes, 1)
+
+        self.history = CollapsibleSection(i18n.tr("往期版本更新内容"))
+        self.history.setObjectName("updateHistory")
+        self._history_note = QLabel(i18n.tr("展开后读取往期版本更新内容。"))
+        self._history_note.setObjectName("muted")
+        self._history_note.setTextFormat(Qt.TextFormat.PlainText)
+        self._history_note.setWordWrap(True)
+        self._history_rows = QWidget()
+        self._history_layout = QVBoxLayout(self._history_rows)
+        self._history_layout.setContentsMargins(0, 0, 0, 0)
+        self._history_layout.setSpacing(6)
+        self._history_layout.addWidget(self._history_note)
+        self._history_scroll = QScrollArea()
+        self._history_scroll.setObjectName("updateHistoryScroll")
+        self._history_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._history_scroll.setWidgetResizable(True)
+        self._history_scroll.setFixedHeight(48)
+        self._history_scroll.setWidget(self._history_rows)
+        self.history.body.addWidget(self._history_scroll)
+        layout.addWidget(self.history)
+        self.history.toggle.toggled.connect(self._history_toggled)
 
         packages = QFrame()
         packages.setObjectName("updatePackages")
@@ -199,7 +249,57 @@ class UpdateDialog(QDialog):
         self.portable.toggled.connect(self._package_changed)
         self._package_changed()
         available = self.screen().availableGeometry()
-        self.resize(min(620, available.width()), min(540, available.height()))
+        self.resize(min(620, available.width()), min(620, available.height()))
+
+    def _history_toggled(self, expanded: bool) -> None:
+        if expanded and self._history_state in ("idle", "failed"):
+            self._start_history()
+
+    def _start_history(self) -> None:
+        self._history_state = "loading"
+        self._history_note.setText(i18n.tr("正在读取往期版本…"))
+        self._history_note.show()
+        self._history_worker = UpdateHistoryWorker(self.release.tag_name, self)
+        self._history_worker.finished.connect(self._history_finished)
+        self._history_worker.start()
+
+    def _history_finished(self) -> None:
+        worker = self._history_worker
+        if worker is None:
+            return
+        self._history_worker = None
+        if worker.error:
+            self._history_state = "failed"
+            self._history_note.setText(
+                i18n.tr("读取往期版本失败；可以在浏览器中打开 Release 页面查看。"))
+            self._history_note.show()
+        else:
+            self._history_state = "ready"
+            self._fill_history(worker.notes)
+        worker.deleteLater()
+
+    def _fill_history(self, notes: list[updater.ReleaseNote]) -> None:
+        if not notes:
+            self._history_note.setText(i18n.tr("没有更早的版本记录。"))
+            self._history_note.show()
+            self._history_scroll.setFixedHeight(48)
+            return
+        self._history_note.hide()
+        for note in notes:
+            row = CollapsibleSection(i18n.tr("{} · 发布于 {}").format(
+                note.tag_name, note.published_at[:10] or "未知"))
+            row.setObjectName("updateHistoryRow")
+            viewer = QTextBrowser()
+            viewer.setObjectName("updateHistoryNotes")
+            viewer.setOpenLinks(False)
+            viewer.setOpenExternalLinks(False)
+            viewer.setMinimumHeight(90)
+            viewer.setMaximumHeight(120)
+            viewer.document().setMarkdown(_markdown(note.body), _markdown_flags())
+            row.body.addWidget(viewer)
+            self._history_layout.addWidget(row)
+        self._history_layout.addStretch(1)
+        self._history_scroll.setFixedHeight(150)
 
     def _save_auto_check(self, enabled: bool) -> None:
         self._settings.setValue("update/auto_check", enabled)
@@ -341,6 +441,11 @@ class UpdateDialog(QDialog):
 
     def stop(self) -> None:
         """Tear down a running job when its owner is closing."""
+        if self._history_worker is not None:
+            self._history_worker.requestInterruption()
+            self._history_worker.wait(3000)
+            self._history_worker.deleteLater()
+            self._history_worker = None
         if self._worker is not None:
             self._worker.requestInterruption()
             self._worker.wait()

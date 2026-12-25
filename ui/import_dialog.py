@@ -20,6 +20,25 @@ from ui.widgets.no_wheel_combo import NoWheelComboBox
 FILAMENT_TYPES = ("PETG", "PLA", "ABS", "ASA", "TPU", "PC", "PA", "PETG-CF",
                   "PLA-CF", "PA6-CF", "PPS-CF", "PVA", "HIPS", "PCTG", "PP")
 
+#: 找 Studio 机型预设时挨个试的喷嘴（0.4 最常见，放最前）。
+NOZZLES = ("0.4", "0.6", "0.2", "0.8")
+
+
+def studio_machine_name(label: str, nozzle: str = "") -> str:
+    """规则库机型名 → 本机 Studio 的机型预设名；没装这个预设时返回空串。
+
+    预设名是切片器认识的唯一口径（``compatible_printers`` 里写的就是它）。
+    规则库的「Bambu Lab P2S」在本机 Studio 里可能叫「Bambu Lab P2S 0.4 nozzle」，
+    也可能压根没装（Studio 版本比机器旧）—— 后者交给拼装那一侧按规则库回退。
+    """
+    nozzles = [str(nozzle)] if str(nozzle).strip() else []
+    nozzles += [n for n in NOZZLES if n not in nozzles]
+    for candidate in nozzles:
+        name = preset_names.machine_settings_id(label, candidate)
+        if preset_names.machine_known(name):
+            return name
+    return ""
+
 
 def _compat_with(entry: dict, machine: str) -> bool:
     """预设是否兼容这台机器：用户自建预设没写 compat，按兼容处理。"""
@@ -28,7 +47,8 @@ def _compat_with(entry: dict, machine: str) -> bool:
 
 
 class SliceImportDialog(QDialog):
-    def __init__(self, path: str | Path, printer_choices: list[tuple[str, str]], parent=None):
+    def __init__(self, path: str | Path, printer_choices: list[tuple[str, str]], parent=None,
+                 default_printer: str = ""):
         super().__init__(parent)
         self.setWindowTitle("切片导入")
         self.resize(660, 430)
@@ -50,8 +70,25 @@ class SliceImportDialog(QDialog):
         form.setVerticalSpacing(10)
 
         self.cmb_printer = NoWheelComboBox()
-        for psid, label in printer_choices:
-            self.cmb_printer.addItem(label, psid)
+        for key, label in printer_choices:
+            preset = studio_machine_name(label)
+            if preset:
+                self.cmb_printer.addItem(f"{preset}（Studio 预设）", preset)
+            else:
+                # 本机 Studio 没装这台机器的预设（常见于新版机器 + 旧版 Studio）：
+                # 仍然允许选，切片时按规则库的床尺寸/上限拼一份能切的配置。
+                self.cmb_printer.addItem(f"{label}（本机未装：按规则库切片）", key)
+        if default_printer:
+            index = self.cmb_printer.findData(default_printer)
+            if index < 0:
+                index = self.cmb_printer.findData(studio_machine_name(default_printer) or default_printer)
+            if index < 0:
+                for i in range(self.cmb_printer.count()):
+                    if str(self.cmb_printer.itemData(i) or "").startswith(default_printer):
+                        index = i
+                        break
+            if index >= 0:
+                self.cmb_printer.setCurrentIndex(index)
         self.cmb_printer.currentIndexChanged.connect(self._refill_presets)
         form.addRow("机型 / 喷嘴", self.cmb_printer)
 

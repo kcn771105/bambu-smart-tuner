@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from . import bambu_profiles, preset_names, slice_check, studio_env
+from . import bambu_profiles, preset_names, rules_engine, slice_check, studio_env
 from .threemf import PROJECT_SETTINGS
 
 __all__ = [
@@ -190,17 +190,162 @@ def _preset_index(kind: str) -> dict[str, dict]:
     return idx
 
 
-def _layer(kind: str, name: str) -> tuple[dict[str, Any], list[str]]:
+def _layer(kind: str, name: str) -> tuple[dict[str, Any], list[str], list[str]]:
+    """取一层预设：正常沿继承链合并；机型缺预设时按规则库推定一层。"""
     idx = _preset_index(kind)
     if not idx:
         raise StudioImportError("读不到本机 Bambu Studio 的预设目录：装好 Studio（至少启动过一次）再试。")
     merged, chain = bambu_profiles.resolve(str(name or "").strip(), idx)
     if not chain:
+        if kind == "machine":
+            return _machine_fallback(name, idx)
         raise StudioImportError(
             f"本机 Studio 里没有{_KIND_LABEL[kind]}预设「{name}」。"
             "先在 Studio 里添加/更新这份预设，或者换一个型号再试。")
     params = {k: v for k, v in merged.items() if k not in _META_KEYS}
-    return params, chain
+    return params, chain, []
+
+
+#: 规则库 ``printers[].limits`` → 机器页键。本机没有该机型预设时按这套口径补。
+_MACHINE_LIMIT_KEYS = {
+    "machine_max_speed_x": "max_speed",
+    "machine_max_speed_y": "max_speed",
+    "machine_max_acceleration_x": "max_accel",
+    "machine_max_acceleration_y": "max_accel",
+    "machine_max_acceleration_travel": "max_travel_accel",
+    "machine_max_jerk_x": "max_jerk",
+    "machine_max_jerk_y": "max_jerk",
+    "nozzle_volume": "nozzle_volume",
+}
+
+_RULES_CACHE: dict[str, Any] = {}
+
+
+def _rules_printers() -> dict[str, Any]:
+    """规则库的机型表（只读一次）。"""
+    if "printers" not in _RULES_CACHE:
+        try:
+            data = json.loads(Path(rules_engine.default_rules_path()).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            data = {}
+        printers = data.get("printers") if isinstance(data, dict) else None
+        _RULES_CACHE["printers"] = printers if isinstance(printers, dict) else {}
+    return _RULES_CACHE["printers"]
+
+
+def _rules_entry(model: str) -> tuple[str, dict[str, Any]] | tuple[str, None]:
+    """按「型号名 / 规则库键 / 别名」找这台机器在规则库里的条目。"""
+    wanted = str(model or "").strip().lower()
+    if not wanted:
+        return "", None
+    for key, item in _rules_printers().items():
+        if not isinstance(item, dict):
+            continue
+        names = [key, str(item.get("label") or "")]
+        names += [str(alias) for alias in (item.get("aliases") or [])]
+        if any(str(n).strip().lower() == wanted for n in names if str(n).strip()):
+            return key, item
+    return "", None
+
+
+def _bed_points(bed: list) -> list[str]:
+    """板面四角点：``[256, 256, 256]`` → ``["0x0", "256x0", "256x256", "0x256"]``。"""
+    if not isinstance(bed, list) or len(bed) < 2:
+        return []
+
+    def _n(value) -> str:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return str(value)
+        return str(int(number)) if abs(number - int(number)) < 1e-9 else f"{number:g}"
+
+    return ["0x0", f"{_n(bed[0])}x0", f"{_n(bed[0])}x{_n(bed[1])}", f"0x{_n(bed[1])}"]
+
+
+def _nearest_machine(idx: dict[str, dict], model: str, nozzle: str) -> str:
+    """挑一台本机装着的、离目标机型最近的机器，给缺失的机型层打底。"""
+    tokens = set(str(model or "").lower().split())
+    best = ""
+    best_key: tuple[int, str] | None = None
+    for name, node in idx.items():
+        data = node.get("data") if isinstance(node, dict) else None
+        if not isinstance(data, dict) or str(data.get("type") or "") != "machine":
+            continue
+        variant = str(data.get("printer_variant") or "").strip()
+        if not variant:
+            try:
+                variant = preset_names.nozzle_of(name) or ""
+            except (KeyError, ValueError):
+                variant = ""
+        score = 0
+        try:
+            if variant and nozzle and abs(float(variant) - float(nozzle)) < 1e-9:
+                score += 4
+        except (TypeError, ValueError):
+            pass
+        label = str(data.get("printer_model") or name)
+        score += len(tokens & set(label.lower().split()))
+        if str(data.get("from") or "") == "system":
+            score += 1
+        key = (-score, name)
+        if best_key is None or key < best_key:
+            best, best_key = name, key
+    return best
+
+
+def _machine_fallback(name: str, idx: dict[str, dict]) -> tuple[dict[str, Any], list[str], list[str]]:
+    """本机没装这份机型预设时，用「最近的机器 + 规则库机型尺寸/上限」拼一层。
+
+    为什么可以这么拼：切片只是为了让 Studio 把工艺参数算成一套工程，机器页的
+    权威值在用户工程里（或规则库的官方机读值里）已经有；缺的启动/结束 gcode
+    从最近那台机器照抄，所以拿到的仍然是「这台机器能切片」的配置，只是不保证
+    与官方预设逐键一致 —— 这点写进 notes 让用户知道。
+    """
+    notes: list[str] = []
+    wanted = str(name or "").strip()
+    model = re.sub(r"\s*\d+(?:\.\d+)?\s*nozzle\s*$", "", wanted).strip() or wanted
+    try:
+        nozzle = preset_names.nozzle_of(wanted) or ""
+    except (KeyError, ValueError):
+        nozzle = ""
+    base = _nearest_machine(idx, model, nozzle)
+    if not base:
+        raise StudioImportError(
+            f"本机 Studio 里没有机型预设「{wanted}」，也没有可替代的机器："
+            "先在 Studio 里装一台机器（至少启动一次）再试。")
+    merged, chain = bambu_profiles.resolve(base, idx)
+    if not chain:
+        raise StudioImportError(f"读不出机型预设「{base}」的继承链：先启动一次 Bambu Studio 再试。")
+    params = {k: v for k, v in merged.items() if k not in _META_KEYS}
+
+    key, item = _rules_entry(model)
+    if item is None:
+        notes.append(
+            f"本机 Studio 没有「{wanted}」机型预设，规则库也不认识这台机器："
+            f"机型层按「{base}」的预设切片（参数只用于取工艺值）。")
+        return params, chain, notes
+
+    bed = item.get("bed")
+    if isinstance(bed, list):
+        points = _bed_points(bed)
+        if points:
+            params["printable_area"] = points
+        if len(bed) >= 3:
+            params["printable_height"] = str(bed[2])
+    params["printer_model"] = str(item.get("label") or model)
+    limits = item.get("limits") if isinstance(item.get("limits"), dict) else {}
+    for key_name, source in _MACHINE_LIMIT_KEYS.items():
+        value = limits.get(source)
+        if value is None:
+            continue
+        params[key_name] = str(value)
+    bed_text = "×".join(str(v) for v in bed[:3]) if isinstance(bed, list) and len(bed) >= 3 else "未知"
+    notes.append(
+        f"本机 Studio 没有「{wanted}」机型预设：机型层按「{base}」打底，"
+        f"床尺寸与上限按规则库「{item.get('label') or model}」（{bed_text}）写；"
+        "切片结果用于取工艺参数，要完全对上请在 Studio 里更新这台机器的预设。")
+    return params, chain, notes
 
 
 _KIND_LABEL = {"machine": "机型", "process": "工艺", "filament": "耗材"}
@@ -281,19 +426,32 @@ def synthesize(printer_settings_id: str, *, process: str = "", filament: str = "
     """
     log = notes if notes is not None else []
     printer = str(printer_settings_id or "").strip()
-    machine, machine_chain = _layer("machine", printer)
+    machine, machine_chain, extra = _layer("machine", printer)
     log.append("机型预设：" + " → ".join(machine_chain))
+    log.extend(extra)
+
+    # 机型层走了回退，工艺/耗材也得按「实际打底的那台机器」挑：预设里的
+    # compatible_printers 认的是本机装着的名字，不认拼出来的机型名。
+    base_name = machine_chain[0] if machine_chain else printer
 
     proc_name = str(process or "").strip() or default_process(printer)
+    if not proc_name and base_name != printer:
+        proc_name = default_process(base_name)
+        if proc_name:
+            log.append(f"工艺预设按「{base_name}」选（本机没有「{printer}」的兼容工艺预设）")
     if not proc_name:
         raise StudioImportError(f"找不到与「{printer}」兼容的工艺预设：在 Studio 里给这台机器加一份工艺预设。")
-    proc, proc_chain = _layer("process", proc_name)
+    proc, proc_chain, _extra = _layer("process", proc_name)
     log.append("工艺预设：" + " → ".join(proc_chain))
 
     fil_name = str(filament or "").strip() or default_filament(printer)
+    if not fil_name and base_name != printer:
+        fil_name = default_filament(base_name, filament_type)
+        if fil_name:
+            log.append(f"耗材预设按「{base_name}」选（本机没有「{printer}」的兼容耗材预设）")
     if not fil_name:
         raise StudioImportError(f"找不到与「{printer}」兼容的耗材预设：在 Studio 里给这台机器加一份耗材预设。")
-    fil, fil_chain = _layer("filament", fil_name)
+    fil, fil_chain, _extra = _layer("filament", fil_name)
     log.append("耗材预设：" + " → ".join(fil_chain))
 
     cfg: dict[str, Any] = {}

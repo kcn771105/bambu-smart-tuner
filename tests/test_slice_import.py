@@ -67,8 +67,8 @@ class SynthesizeTest(unittest.TestCase):
     def test_layer_order_puts_process_on_top(self):
         """工艺层最后合并：同名键以工艺为准（参考工程里 first_x_layer_fan_speed 就是工艺值）。"""
         cfg = studio_import.synthesize(PSID, filament_type="PETG")
-        process, _chain = studio_import._layer("process", studio_import.default_process(PSID))
-        filament, _chain = studio_import._layer("filament", studio_import.default_filament(PSID))
+        process, _chain, _notes = studio_import._layer("process", studio_import.default_process(PSID))
+        filament, _chain, _notes = studio_import._layer("filament", studio_import.default_filament(PSID))
         key = "first_x_layer_fan_speed"
         if key not in process or key not in filament or process[key] == filament[key]:
             self.skipTest("这版预设里这几层没有可区分同名键")
@@ -87,9 +87,33 @@ class SynthesizeTest(unittest.TestCase):
         self.assertEqual(len(one["nozzle_temperature"]), 1)
         self.assertEqual(len(four["nozzle_temperature"]), 4)
 
-    def test_unknown_preset_raises(self):
-        with self.assertRaises(studio_import.StudioImportError):
-            studio_import.synthesize("不存在的机型 0.4 nozzle")
+    def test_unknown_preset_falls_back_to_nearest_machine(self):
+        """本机没装的机型不该挡住切片：用最近的机器打底，并在 notes 里说清楚。"""
+        notes: list[str] = []
+        cfg = studio_import.synthesize("不存在的机型 0.4 nozzle", notes=notes)
+        self.assertEqual(cfg["printer_settings_id"], "不存在的机型 0.4 nozzle")
+        self.assertTrue(any("机型层按" in line for line in notes), notes)
+        self.assertTrue(cfg.get("printable_area"))
+
+    def test_missing_preset_takes_bed_from_rules(self):
+        """把 P2S 从索引里摘掉（模拟本机没装）：床尺寸与上限按规则库写。"""
+        real = studio_import._preset_index("machine")
+        if not real:
+            self.skipTest("本机没有机器预设")
+        stripped = {key: node for key, node in real.items() if key != PSID}
+        if len(stripped) == len(real):
+            self.skipTest("本机本来就没装 P2S 预设，回退走到的是真路径")
+        original = studio_import._preset_index
+        studio_import._preset_index = lambda kind: stripped if kind == "machine" else original(kind)
+        try:
+            notes: list[str] = []
+            cfg = studio_import.synthesize(PSID, notes=notes)
+        finally:
+            studio_import._preset_index = original
+        self.assertEqual(cfg["printer_model"], "Bambu Lab P2S")
+        self.assertEqual(cfg["printable_area"], ["0x0", "256x0", "256x256", "0x256"])
+        self.assertEqual(cfg["printable_height"], "256")
+        self.assertTrue(any("规则库" in line for line in notes), notes)
 
 
 class CliNormalizeTest(unittest.TestCase):

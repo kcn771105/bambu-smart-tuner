@@ -287,3 +287,47 @@ def test_frozen_paid_window_disables_public_updates(qt_update, monkeypatch):
     window = qt_update[2](main_window.MainWindow(engine, rules_path=rules_path))
     assert window._updates.allow_public_updates is False
     assert not window._updates._auto_timer.isActive()
+
+
+def test_update_dialog_lists_past_releases_that_expand(qt_update, release):
+    from PySide6.QtWidgets import QTextBrowser
+
+    app, settings, track = qt_update
+    dialog = track(update_dialog.UpdateDialog(release, settings))
+    notes = [
+        updater.ReleaseNote("v1.7.0", (1, 7, 0), "v1.7.0", "2026-12-25T00:00:00Z",
+                            "# 更新\n\n- 示例条目", "https://github.com/x/y/releases/tag/v1.7.0"),
+        updater.ReleaseNote("v1.6.0", (1, 6, 0), "v1.6.0", "2026-12-23T00:00:00Z",
+                            "", "https://github.com/x/y/releases/tag/v1.6.0"),
+    ]
+    assert not dialog.history.toggle.isChecked()
+    dialog._history_state = "ready"
+    dialog._fill_history(notes)
+    app.processEvents()
+
+    rows = dialog._history_rows.findChildren(update_dialog.CollapsibleSection)
+    assert len(rows) == 2
+    assert "v1.7.0" in rows[0].toggle.text()
+    assert "v1.6.0" in rows[1].toggle.text()
+    assert not rows[0].content.isVisible()
+    dialog.history.set_expanded(True)
+    rows[0].set_expanded(True)
+    app.processEvents()
+    assert rows[0].content.isVisible()
+    viewer = rows[0].content.findChild(QTextBrowser)
+    assert "示例条目" in viewer.toPlainText()
+    assert "此版本未附发行说明。" in rows[1].content.findChild(QTextBrowser).toPlainText()
+
+
+def test_update_dialog_history_placeholder_and_failure(qt_update, release):
+    app, settings, track = qt_update
+    dialog = track(update_dialog.UpdateDialog(release, settings))
+    assert "展开后读取" in dialog._history_note.text()
+    dialog._fill_history([])
+    assert "没有更早的版本记录。" in dialog._history_note.text()
+
+    from types import SimpleNamespace
+    dialog._history_worker = SimpleNamespace(error="HTTP 403", notes=[], deleteLater=lambda: None)
+    dialog._history_finished()
+    assert dialog._history_state == "failed"
+    assert "读取往期版本失败" in dialog._history_note.text()

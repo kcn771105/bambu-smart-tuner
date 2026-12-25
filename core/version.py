@@ -6,7 +6,7 @@ import re
 import sys
 
 APP_NAME = "Bambu Smart Tuner"
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 UPDATE_REPO = "kcn771105/bambu-smart-tuner"
 UPDATE_BRANCH = "main"
 EDITION_SUFFIX = "付费版"

@@ -147,6 +147,80 @@ def release_from_json(value: str) -> ReleaseInfo | None:
         return None
 
 
+@dataclass(frozen=True)
+class ReleaseNote:
+    """One earlier release, with just what the history list shows."""
+
+    tag_name: str
+    version_tuple: tuple[int, int, int]
+    name: str
+    published_at: str
+    body: str
+    html_url: str
+
+
+def _release_note(item, branch, exclude_tag):
+    if not isinstance(item, dict) or item.get("draft") or item.get("prerelease"):
+        return None
+    if str(item.get("target_commitish") or "").strip() != branch:
+        return None
+    tag = item.get("tag_name")
+    version = parse_stable_version(tag)
+    if version is None or tag == exclude_tag:
+        return None
+    body = item.get("body")
+    return ReleaseNote(
+        tag_name=tag,
+        version_tuple=version,
+        name=str(item.get("name") or tag),
+        published_at=str(item.get("published_at") or ""),
+        body=body if isinstance(body, str) else "",
+        html_url=str(item.get("html_url") or ""),
+    )
+
+
+def fetch_release_history(limit=8, *, repo=UPDATE_REPO, branch=UPDATE_BRANCH,
+                          exclude_tag="", cancelled=None, timeout=8):
+    """Read the notes of earlier mainline releases, newest first."""
+    url = f"https://api.github.com/repos/{repo}/releases?per_page={_PAGE_SIZE}"
+    notes = []
+    seen = set()
+    try:
+        while url and len(notes) < limit:
+            _check_cancelled(cancelled)
+            link_url = urlsplit(url)
+            if url in seen or (link_url.scheme, link_url.netloc) != ("https", "api.github.com"):
+                raise UpdateError("GitHub 返回了无效的发行版分页链接。")
+            seen.add(url)
+            with _get(url, timeout, Accept="application/vnd.github+json") as response:
+                _check_cancelled(cancelled)
+                if response.status != 200:
+                    raise UpdateError(_http_message(response.status))
+                items = json.load(response)
+                _check_cancelled(cancelled)
+                if not isinstance(items, list):
+                    raise UpdateError("GitHub 返回了无效的发行版数据。")
+                for item in items:
+                    note = _release_note(item, branch, exclude_tag)
+                    if note is not None:
+                        notes.append(note)
+                link = _NEXT_LINK.search(response.headers.get("Link", ""))
+                url = link.group(1) if link else None
+    except HTTPError as exc:
+        with exc:
+            _check_cancelled(cancelled)
+            raise UpdateError(_http_message(exc.code)) from None
+    except _NETWORK_ERRORS as exc:
+        _check_cancelled(cancelled)
+        if isinstance(exc, URLError):
+            exc = exc.reason
+        if isinstance(exc, TimeoutError):
+            raise UpdateError("检查更新超时，请检查网络后重试。") from None
+        raise UpdateError(f"无法连接 GitHub：{exc}") from None
+    notes.sort(key=lambda note: note.version_tuple, reverse=True)
+    return notes[:limit]
+
+
 def detect_install_mode(app_dir=None) -> str:
     if not getattr(sys, "frozen", False):
         return "source"

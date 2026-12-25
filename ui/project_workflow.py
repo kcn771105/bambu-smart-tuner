@@ -122,6 +122,10 @@ class ProjectWorkflowMixin:
 
         det = detector.detect(proj, self.engine.rules)
         self.det = det
+        # 给「模型 3mf 切片导入」留默认值：用户说的「打印机就是同步信息后的」，
+        # 指的就是这台 —— 已经在这个软件里同步/识别过的机型。
+        self._last_printer_label = str(getattr(det, "printer_label", "") or "")
+        self._last_nozzle = None
         self._apply_detection_to_ui(det)
 
         # 真机同步：喷嘴 / 流量 / 机器上限 / 板面，全部来自工程，只读
@@ -147,6 +151,7 @@ class ProjectWorkflowMixin:
             finally:
                 self.cmb_nozzle.blockSignals(blocked)
             self.cmb_nozzle.setCurrentIndex(idx)
+            self._last_nozzle = nz
         self._render_hw()
 
         self._analyse_model(proj)
@@ -395,6 +400,19 @@ class ProjectWorkflowMixin:
             self._log("注意｜切片核对结果渲染失败：" + traceback.format_exc(), "err")
 
     # ================================================================ 切片导入（模型 3mf）
+    def _import_default_printer(self) -> str:
+        """切片导入的默认机型：优先用上一份工程识别出来的那台（= 同步后的机器）。"""
+        label = str(getattr(self, "_last_printer_label", "") or "").strip()
+        if not label:
+            return ""
+        nozzle = getattr(self, "_last_nozzle", None)
+        if nozzle:
+            try:
+                return preset_names.machine_settings_id(label, nozzle)
+            except (TypeError, ValueError):
+                return label
+        return label
+
     def _offer_slice_import(self, path: str, exc: Exception) -> None:
         """文件是模型、不是工程：问一句，再交给 Bambu Studio 自动切片导出。"""
         if getattr(self, "_import_worker", None) is not None:
@@ -413,7 +431,8 @@ class ProjectWorkflowMixin:
         if box.clickedButton() is not yes:
             self._log("已取消切片导入。也可以手动在 Studio 里「保存工程」后重新拖进来。")
             return
-        dialog = SliceImportDialog(path, self.engine.printer_choices(), self)
+        dialog = SliceImportDialog(path, self.engine.printer_choices(), self,
+                                   default_printer=self._import_default_printer())
         if dialog.exec() != QDialog.DialogCode.Accepted:
             self._log("已取消切片导入。")
             return

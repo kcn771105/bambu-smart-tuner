@@ -762,7 +762,15 @@
   "「又快又好」：层高略放大到 1.1 倍、填充密度减到 80% 并改用高速网格；外壁与顶面只小幅减速（约 8%~10%）并压低外墙加速度、顶面单调走线、开启加減速平滑，保证看得见的墙面和顶面干净；内壁/填充/空驶的加速度统一 +20%，时长按本工具估算比均衡档快约 10%。适合日常外发件：不想慢，也不想看到明显层纹与顶面坑。": "Fast and clean: Layer height scaled up 1.1x, infill density down to 80% with a fast grid; outer walls and top surfaces only slightly slower (about 8%-10%), lower outer wall acceleration, monotonic top lines and acceleration smoothing keep visible walls and tops clean; inner wall, infill and travel acceleration +20% uniformly. About 10% faster than Balanced by this tool's estimate. Suits everyday parts: not slow, yet without obvious layer marks or top pitting.",
   "对齐官方 0.20mm Standard（层高、墙圈数、填充密度都不动），只做有明确收益的微调：外壁降 15%、外壁加速度 ×0.8、顶面单调、填充重叠 18%、gyroid 填充、开启减速系数。期望时间涨幅 0~20%。": "Matches the official 0.20mm Standard (layer height, wall loops and infill density untouched) and only makes clearly useful tweaks: outer wall 15% slower, outer wall acceleration ×0.8, monotonic top surface, 18% infill overlap, gyroid infill, slowdown coefficient on. Expected print time 0~20% longer.",
   "「均衡模式」：对齐官方 0.20mm Standard（层高、墙圈数、填充密度都不动），只做有明确收益的微调：外壁降 15%、外壁加速度 ×0.8、顶面单调、填充重叠 18%、gyroid 填充、开启减速系数。期望时间涨幅 0~20%。": "Balanced: Matches the official 0.20mm Standard (layer height, wall loops and infill density untouched) and only makes clearly useful tweaks: outer wall 15% slower, outer wall acceleration ×0.8, monotonic top surface, 18% infill overlap, gyroid infill, slowdown coefficient on. Expected print time 0~20% longer.",
-  "总体评估与建议": "Overall assessment and advice"
+  "总体评估与建议": "Overall assessment and advice",
+  "往期版本更新内容": "Past release notes",
+  "展开后读取往期版本更新内容。": "Expand to load earlier release notes.",
+  "正在读取往期版本…": "Loading earlier releases…",
+  "读取往期版本失败；可以在浏览器中打开 Release 页面查看。": "Could not load earlier releases; open the Release page in your browser.",
+  "没有更早的版本记录。": "No earlier releases.",
+  "{} · 发布于 {}": "{} · released {}",
+  "未知": "unknown",
+  "此版本未附发行说明。": "This release has no notes."
  },
  "messages": [
   [
